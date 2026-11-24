@@ -1,0 +1,17 @@
+[package]
+name = "trace_core"
+version = "0.1.0"
+edition = "2021"
+description = "High-precision duplex network trace collector and Lines v2 synthesizer (Android/Windows/Linux)"
+
+[lib]
+name = "trace_core"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "trace-server"
+path = "src/bin/trace_server.rs"
+
+[[bin]]
+name = "trace-client"
+path = "src/bin/trace_client.rs"

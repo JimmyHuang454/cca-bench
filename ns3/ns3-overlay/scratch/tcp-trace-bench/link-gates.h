@@ -210,6 +210,20 @@ class MahimahiGate : public ErrorModel
         ScheduleNext();
     }
 
+    void SetupLinesV2(Ptr<PointToPointNetDevice> dev,
+                      const LineV2DirectionSchedule& sched,
+                      uint64_t defaultLimitBytes)
+    {
+        m_v2Mode = true;
+        m_v2Sched = sched;
+        m_dev = dev;
+        m_defaultLimitBytes = defaultLimitBytes;
+        m_limit = sched.hasExplicitQueue ? (sched.initialQueuePackets * 1500ULL) : defaultLimitBytes;
+        m_loss = 0;
+        m_uniform = CreateObject<UniformRandomVariable>();
+        ScheduleNext();
+    }
+
     /** @return opportunities since the previous call */
     double TakeOpportunities()
     {
@@ -254,7 +268,13 @@ class MahimahiGate : public ErrorModel
         {
             return true;
         }
-        if (m_lineMode)
+        if (m_v2Mode)
+        {
+            // In Lines v2, packets enter the bottleneck buffer immediately;
+            // per-batch one-way delay (or delay == -1 slot drop) is applied upon slot release.
+            Enqueue(p->Copy());
+        }
+        else if (m_lineMode)
         {
             const double delay = PeriodicLineValue(m_lineDelay, Simulator::Now().GetMilliSeconds());
             m_lastArrival = std::max(m_lastArrival, Simulator::Now() + NanoSeconds(std::llround(delay * 1e6)));
@@ -300,6 +320,13 @@ class MahimahiGate : public ErrorModel
 
     void ScheduleNext()
     {
+        if (m_v2Mode)
+        {
+            Simulator::ScheduleWithContext(m_dev->GetNode()->GetId(),
+                MilliSeconds(m_tick) - Simulator::Now(), &MahimahiGate::OpportunityV2, this);
+            ++m_tick;
+            return;
+        }
         if (m_lineMode)
         {
             m_batch = PeriodicLineValue(m_line, m_tick);
@@ -326,6 +353,152 @@ class MahimahiGate : public ErrorModel
                                        at - Simulator::Now(),
                                        &MahimahiGate::Opportunity,
                                        this);
+    }
+
+    void DeliverDelayedV2(Ptr<Packet> p)
+    {
+        m_reinject = true;
+        m_dev->Receive(p);
+        m_reinject = false;
+    }
+
+    void ApplyV2QueueLimit(uint64_t newLimitBytes)
+    {
+        m_limit = newLimitBytes;
+        while (m_bytes > m_limit && !m_buffer.empty())
+        {
+            Ptr<Packet> dropped = m_buffer.back();
+            m_buffer.pop_back();
+            m_enqTimes.pop_back();
+            m_bytes -= dropped->GetSize();
+            if (&m_buffer.front() == &dropped)
+            {
+                m_sentOfHead = 0;
+            }
+            if (Simulator::Now().GetSeconds() >= m_statsWarmupS)
+            {
+                m_droppedPkts++;
+            }
+        }
+        if (m_buffer.empty())
+        {
+            m_sentOfHead = 0;
+        }
+    }
+
+    void OpportunityV2()
+    {
+        const int64_t nowMs = Simulator::Now().GetMilliSeconds();
+        const int64_t period = (g_linePeriodMs > 0) ? g_linePeriodMs : m_v2Sched.endMs;
+        const int64_t queryMs = (g_linePeriodMs > 0 && period > 0) ? (nowMs % period) : nowMs;
+
+        const std::vector<LineV2SlotBatch>* batches = nullptr;
+        const auto& evs = m_v2Sched.events;
+        if (!evs.empty() && (g_linePeriodMs > 0 || queryMs < m_v2Sched.endMs))
+        {
+            auto it = std::upper_bound(evs.begin(), evs.end(), queryMs,
+                [](int64_t t, const LineV2TickEvent& e) { return t < e.ms; });
+            if (it != evs.begin())
+            {
+                const auto& ev = *std::prev(it);
+                if (ev.ms == queryMs)
+                {
+                    if (ev.hasQueueUpdate)
+                    {
+                        ApplyV2QueueLimit(ev.queuePackets * 1500ULL);
+                    }
+                    batches = &ev.exactBatches;
+                }
+                else
+                {
+                    batches = &ev.steadyBatches;
+                }
+            }
+        }
+
+        if (batches && !batches->empty())
+        {
+            double totalNormalCount = 0.0;
+            for (const auto& b : *batches)
+            {
+                if (!b.drop && b.count > 0.0)
+                {
+                    totalNormalCount += b.count;
+                }
+            }
+            m_opportunities += totalNormalCount;
+
+            // Accumulate fractional byte credit across milliseconds for normal delivery batches.
+            double totalNormalBytes = 1500.0 * totalNormalCount + m_fractionalBytes;
+            uint64_t totalNormalQuota = static_cast<uint64_t>(std::floor(totalNormalBytes + 1e-9));
+            m_fractionalBytes = std::max(0.0, totalNormalBytes - totalNormalQuota);
+            double consumedNormalCount = 0.0;
+            uint64_t allocatedNormalSoFar = 0;
+
+            for (const auto& b : *batches)
+            {
+                if (b.count <= 0.0) continue;
+                if (b.drop)
+                {
+                    uint64_t dropLeft = static_cast<uint64_t>(std::llround(1500.0 * b.count));
+                    while (dropLeft > 0 && !m_buffer.empty())
+                    {
+                        Ptr<Packet> p = m_buffer.front();
+                        const uint32_t need = p->GetSize() - PPP_HEADER - m_sentOfHead;
+                        const uint32_t now = std::min<uint64_t>(dropLeft, need);
+                        dropLeft -= now;
+                        m_sentOfHead += now;
+                        // A packet hitting a drop slot (delay == -1) is dropped immediately.
+                        m_buffer.pop_front();
+                        m_enqTimes.pop_front();
+                        m_bytes -= p->GetSize();
+                        m_sentOfHead = 0;
+                        if (Simulator::Now().GetSeconds() >= m_statsWarmupS)
+                        {
+                            m_droppedPkts++;
+                        }
+                    }
+                }
+                else
+                {
+                    consumedNormalCount += b.count;
+                    const double frac = (totalNormalCount > 0.0) ? (consumedNormalCount / totalNormalCount) : 1.0;
+                    const uint64_t targetQuota = static_cast<uint64_t>(std::llround(totalNormalQuota * frac));
+                    uint64_t left = (targetQuota > allocatedNormalSoFar) ? (targetQuota - allocatedNormalSoFar) : 0;
+                    allocatedNormalSoFar += left;
+
+                    while (left > 0 && !m_buffer.empty())
+                    {
+                        Ptr<Packet> p = m_buffer.front();
+                        const uint32_t need = p->GetSize() - PPP_HEADER - m_sentOfHead;
+                        const uint32_t now = std::min<uint64_t>(left, need);
+                        left -= now;
+                        m_sentOfHead += now;
+                        if (now == need)
+                        {
+                            m_buffer.pop_front();
+                            Time enq = m_enqTimes.front();
+                            m_enqTimes.pop_front();
+                            m_bytes -= p->GetSize();
+                            m_sentOfHead = 0;
+                            if (Simulator::Now().GetSeconds() >= m_statsWarmupS)
+                            {
+                                m_qdelaysMs.push_back((Simulator::Now() - enq).GetSeconds() * 1000.0);
+                                m_qdelayTimesS.push_back(Simulator::Now().GetSeconds());
+                                m_deliveredPkts++;
+                            }
+                            const Time propDelay = NanoSeconds(std::llround(std::max(0.0, b.delayMs) * 1e6));
+                            m_lastArrival = std::max(m_lastArrival, Simulator::Now() + propDelay);
+                            Simulator::Schedule(m_lastArrival - Simulator::Now(),
+                                                &MahimahiGate::DeliverDelayedV2,
+                                                this,
+                                                p);
+                        }
+                    }
+                }
+            }
+        }
+        ScheduleNext();
     }
 
     void Opportunity()
@@ -364,6 +537,9 @@ class MahimahiGate : public ErrorModel
     }
 
     bool m_lineMode{false};
+    bool m_v2Mode{false};
+    LineV2DirectionSchedule m_v2Sched;
+    uint64_t m_defaultLimitBytes{500000};
     int64_t m_tick{0};
     std::vector<LinePoint> m_line, m_lineDelay;
     static constexpr uint32_t PPP_HEADER = 2; ///< Point-to-point header [bytes]

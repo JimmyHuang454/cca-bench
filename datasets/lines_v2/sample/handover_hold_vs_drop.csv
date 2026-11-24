@@ -1,0 +1,8 @@
+time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment
+0,4,10,12,10,600,1000,"5G steady: 4 pkts/ms up (48Mbps), 10 pkts/ms down (120Mbps)"
+500,0,,,,,,soft handover 80ms: up_cap=0 but up_queue stays 600 (RLC hold)
+580,20,,,,,,RLC burst release: 20 pkts in 1ms
+581,4,,,,,,back to 4 pkts/ms
+1200,0,0,-1,-1,0,0,hard outage: cap=0 and queue=0 flushes all buffered packets
+1400,2,6,22,16,300,600,"reconnect on 4G LTE: 2 pkts/ms up, 22ms delay, 300 pkts queue"
+2000,0,0,,,,,end

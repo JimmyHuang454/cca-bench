@@ -21,6 +21,11 @@ LINES_DATASETS = (
 CSV_ALLOWED_COLUMNS = frozenset({
     'time', 'cap', 'up_cap', 'down_cap', 'delay', 'up_delay', 'down_delay', 'comment',
 })
+CSV_V2_ALLOWED_COLUMNS = frozenset({
+    'time', 'cap', 'up_cap', 'down_cap',
+    'delay', 'up_delay', 'down_delay',
+    'queue', 'up_queue', 'down_queue', 'comment',
+})
 WORKLOAD_ALLOWED_COLUMNS = frozenset({'time', 'size', 'comment'})
 
 
@@ -412,11 +417,14 @@ def peek_line_csv_info(path: Path) -> tuple[int, bool, bool]:
 
 
 def load_scenario_lines(scenario: dict, *, default_one_way_delay_ms: float | None = None) -> dict:
-    """Load capacity and delay schedules from a CSV lines scenario."""
+    """Load capacity and delay schedules from a CSV lines (v1 or v2) scenario."""
     files = scenario.get('files') or {}
     if 'line' not in files:
         raise ValueError(f'scenario missing CSV line file: {scenario.get("name", "<unknown>")}')
-    data = parse_line_csv(Path(files['line']))
+    csv_path = Path(files['line'])
+    is_v2 = bool(scenario.get('is_v2')) or is_lines_v2_path(csv_path)
+    def_d = float(default_one_way_delay_ms) if default_one_way_delay_ms is not None else DEFAULT_ONE_WAY_DELAY_MS
+    data = parse_line_v2_csv(csv_path, default_one_way_delay_ms=def_d) if is_v2 else parse_line_csv(csv_path)
     up_delay = data['up_delay']
     down_delay = data['down_delay']
     has_up_delay = up_delay is not None
@@ -429,6 +437,7 @@ def load_scenario_lines(scenario: dict, *, default_one_way_delay_ms: float | Non
             down_delay = [(0, float(default_one_way_delay_ms))]
 
     return {
+        'version': 2 if is_v2 else 1,
         'end_ms': data['end_ms'],
         'up': data['up'],
         'down': data['down'],
@@ -437,6 +446,331 @@ def load_scenario_lines(scenario: dict, *, default_one_way_delay_ms: float | Non
         'has_up_delay': has_up_delay,
         'has_down_delay': has_down_delay,
     }
+
+
+def parse_v2_uint(raw_value: str, *, max_val: int) -> int:
+    """Parse a unitless non-negative integer for Lines v2 (time in ms, queue in packets)."""
+    s = raw_value.strip()
+    if not s or not s.isdigit():
+        raise ValueError(f'invalid unitless integer: {raw_value!r}')
+    val = int(s)
+    if val < 0 or val > max_val:
+        raise ValueError(f'integer out of range: {raw_value!r}')
+    return val
+
+
+def parse_v2_nonneg_float(raw_value: str, *, max_val: float = 100_000.0) -> float:
+    """Parse a unitless non-negative number (integer or decimal) for Lines v2 capacity/delay."""
+    s = raw_value.strip()
+    if not s or not re.fullmatch(r'(?:\d+(?:\.\d*)?|\.\d+)', s):
+        raise ValueError(f'invalid unitless non-negative number: {raw_value!r}')
+    val = float(s)
+    if not math.isfinite(val) or val < 0.0 or val > max_val:
+        raise ValueError(f'number out of range: {raw_value!r}')
+    return val
+
+
+def parse_v2_delay_or_drop(raw_value: str) -> tuple[float, bool]:
+    """Parse a Lines v2 delay cell into (delay_ms, is_drop). '-1' encodes a packet-drop slot."""
+    s = raw_value.strip()
+    if not s:
+        raise ValueError('empty delay value')
+    if s == '-1':
+        return -1.0, True
+    val = parse_v2_nonneg_float(s, max_val=100_000.0)
+    return val, False
+
+
+def _parse_v2_csv_header(raw_header: str, path: Path, line_no: int) -> dict[str, int]:
+    try:
+        fields = next(csv.reader([raw_header], strict=True))
+    except csv.Error:
+        raise ValueError(f'{path}:{line_no}: malformed CSV header') from None
+    cols: dict[str, int] = {}
+    for idx, raw in enumerate(fields):
+        name = raw.strip().lower()
+        if not name or name not in CSV_V2_ALLOWED_COLUMNS or name in cols:
+            raise ValueError(f'{path}:{line_no}: invalid or duplicate lines_v2 CSV column {raw!r}')
+        cols[name] = idx
+    if 'time' not in cols:
+        raise ValueError(f'{path}:{line_no}: missing required time column')
+    has_up_cap = ('up_cap' in cols) or ('cap' in cols)
+    has_down_cap = ('down_cap' in cols) or ('cap' in cols)
+    if not (has_up_cap and has_down_cap):
+        raise ValueError(f'{path}:{line_no}: must provide cap or both up_cap and down_cap')
+    return cols
+
+
+def parse_line_v2_csv(path: Path, *, default_one_way_delay_ms: float = DEFAULT_ONE_WAY_DELAY_MS) -> dict:
+    """Parse a Lines v2 unitless slot-level CSV scenario file.
+
+    Rules:
+      - Strictly unitless numbers only:
+          * time: non-decreasing integer milliseconds (t_0 = 0, t_i >= t_{i-1})
+          * cap / up_cap / down_cap: 1500B packet count (>= 0)
+          * delay / up_delay / down_delay: one-way delay in ms (>= 0) or -1 (slot drop);
+            empty cell continues the last valid (>= 0) delay
+          * queue / up_queue / down_queue: bottleneck queue limit in 1500B packets (>= 0 int);
+            empty cell continues the last set queue
+      - Multiple rows with the same time append slot batches in FIFO order for that millisecond.
+    """
+    if not math.isfinite(default_one_way_delay_ms) or default_one_way_delay_ms < 0:
+        raise ValueError(f'invalid default_one_way_delay_ms: {default_one_way_delay_ms!r}')
+
+    cols: dict[str, int] | None = None
+    ncols = 0
+
+    def make_dir_state() -> dict:
+        return {
+            'last_valid_delay': float(default_one_way_delay_ms),
+            'has_explicit_delay': False,
+            'has_explicit_queue': False,
+            'initial_queue_packets': None,
+            'last_queue_packets': None,
+            'last_steady_cap': 0.0,
+            'has_init_cap': False,
+            'final_cap_zero': False,
+            'events': [],
+        }
+
+    up_st = make_dir_state()
+    down_st = make_dir_state()
+
+    def process_dir_row(
+        st: dict,
+        t: int,
+        is_same_tick: bool,
+        cap_raw: str,
+        delay_raw: str,
+        queue_raw: str,
+        line_no: int,
+        label: str,
+    ) -> None:
+        have_cap = bool(cap_raw)
+        cap_val = parse_v2_nonneg_float(cap_raw, max_val=100_000.0) if have_cap else 0.0
+        if have_cap:
+            st['has_init_cap'] = True
+
+        have_delay = bool(delay_raw)
+        delay_val = 0.0
+        is_drop = False
+        if have_delay:
+            delay_val, is_drop = parse_v2_delay_or_drop(delay_raw)
+            if not is_drop:
+                st['last_valid_delay'] = delay_val
+                st['has_explicit_delay'] = True
+
+        have_queue = bool(queue_raw)
+        queue_val = 0
+        if have_queue:
+            queue_val = parse_v2_uint(queue_raw, max_val=1_000_000)
+            if not st['has_explicit_queue']:
+                st['initial_queue_packets'] = queue_val
+                st['has_explicit_queue'] = True
+            st['last_queue_packets'] = queue_val
+
+        if not is_same_tick:
+            ev = {
+                'ms': t,
+                'exact_batches': [],
+                'steady_batches': [],
+                'queue_packets': queue_val if have_queue else None,
+            }
+            if have_cap:
+                if have_delay and is_drop:
+                    if cap_val > 0.0:
+                        ev['exact_batches'].append({'count': cap_val, 'delay_ms': st['last_valid_delay'], 'drop': True})
+                        if st['last_steady_cap'] > 0.0:
+                            ev['steady_batches'].append({'count': st['last_steady_cap'], 'delay_ms': st['last_valid_delay'], 'drop': False})
+                        st['final_cap_zero'] = False
+                    else:
+                        st['last_steady_cap'] = 0.0
+                        st['final_cap_zero'] = True
+                else:
+                    st['last_steady_cap'] = cap_val
+                    if cap_val > 0.0:
+                        batch = {'count': cap_val, 'delay_ms': st['last_valid_delay'], 'drop': False}
+                        ev['exact_batches'].append(dict(batch))
+                        ev['steady_batches'].append(dict(batch))
+                    st['final_cap_zero'] = (cap_val == 0.0)
+            else:
+                if have_delay and is_drop:
+                    raise ValueError(f'{path}:{line_no}: {label} delay=-1 requires explicit cap')
+                if st['last_steady_cap'] > 0.0:
+                    batch = {'count': st['last_steady_cap'], 'delay_ms': st['last_valid_delay'], 'drop': False}
+                    ev['exact_batches'].append(dict(batch))
+                    ev['steady_batches'].append(dict(batch))
+                st['final_cap_zero'] = (st['last_steady_cap'] == 0.0)
+            st['events'].append(ev)
+        else:
+            ev = st['events'][-1]
+            if have_queue:
+                ev['queue_packets'] = queue_val
+            if have_cap:
+                if have_delay and is_drop:
+                    if cap_val > 0.0:
+                        ev['exact_batches'].append({'count': cap_val, 'delay_ms': st['last_valid_delay'], 'drop': True})
+                    elif not ev['steady_batches']:
+                        st['last_steady_cap'] = 0.0
+                        st['final_cap_zero'] = True
+                else:
+                    if cap_val > 0.0:
+                        batch = {'count': cap_val, 'delay_ms': st['last_valid_delay'], 'drop': False}
+                        ev['exact_batches'].append(dict(batch))
+                        ev['steady_batches'].append(dict(batch))
+                    steady_sum = sum(b['count'] for b in ev['steady_batches'])
+                    st['last_steady_cap'] = steady_sum
+                    st['final_cap_zero'] = (steady_sum == 0.0 and not ev['exact_batches'])
+            elif have_delay and not is_drop:
+                for b in ev['steady_batches']:
+                    b['delay_ms'] = st['last_valid_delay']
+            elif have_delay and is_drop:
+                raise ValueError(f'{path}:{line_no}: {label} delay=-1 requires explicit cap')
+
+    prev_t = -1
+    row_count = 0
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        for line_no, raw in enumerate(stream, 1):
+            stripped = raw.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            if cols is None:
+                cols = _parse_v2_csv_header(raw, path, line_no)
+                ncols = len(cols)
+                t_idx = cols['time']
+                cap_idx = cols.get('cap')
+                up_cap_idx = cols.get('up_cap')
+                down_cap_idx = cols.get('down_cap')
+                delay_idx = cols.get('delay')
+                up_d_idx = cols.get('up_delay')
+                down_d_idx = cols.get('down_delay')
+                q_idx = cols.get('queue')
+                up_q_idx = cols.get('up_queue')
+                down_q_idx = cols.get('down_queue')
+                continue
+
+            try:
+                fields = next(csv.reader([raw], strict=True))
+            except csv.Error:
+                raise ValueError(f'{path}:{line_no}: malformed CSV row') from None
+            if len(fields) > ncols:
+                raise ValueError(f'{path}:{line_no}: too many CSV columns')
+            if len(fields) < ncols:
+                fields.extend([''] * (ncols - len(fields)))
+
+            try:
+                t = parse_v2_uint(fields[t_idx], max_val=10**12)
+            except ValueError:
+                raise ValueError(f'{path}:{line_no}: invalid unitless integer time {fields[t_idx]!r}') from None
+
+            if row_count == 0:
+                if t != 0:
+                    raise ValueError(f'{path}:{line_no}: first row must start at time=0')
+            elif t < prev_t:
+                raise ValueError(f'{path}:{line_no}: time must be non-decreasing')
+
+            is_same_tick = (row_count > 0 and t == prev_t)
+
+            try:
+                common_cap = fields[cap_idx].strip() if cap_idx is not None else ''
+                up_cap_raw = fields[up_cap_idx].strip() if up_cap_idx is not None else ''
+                down_cap_raw = fields[down_cap_idx].strip() if down_cap_idx is not None else ''
+                if common_cap:
+                    parse_v2_nonneg_float(common_cap, max_val=100_000.0)
+
+                common_d = fields[delay_idx].strip() if delay_idx is not None else ''
+                up_d_raw = fields[up_d_idx].strip() if up_d_idx is not None else ''
+                down_d_raw = fields[down_d_idx].strip() if down_d_idx is not None else ''
+                if common_d:
+                    parse_v2_delay_or_drop(common_d)
+
+                common_q = fields[q_idx].strip() if q_idx is not None else ''
+                up_q_raw = fields[up_q_idx].strip() if up_q_idx is not None else ''
+                down_q_raw = fields[down_q_idx].strip() if down_q_idx is not None else ''
+                if common_q:
+                    parse_v2_uint(common_q, max_val=1_000_000)
+
+                process_dir_row(
+                    up_st, t, is_same_tick,
+                    up_cap_raw or common_cap,
+                    up_d_raw or common_d,
+                    up_q_raw or common_q,
+                    line_no, 'up',
+                )
+                process_dir_row(
+                    down_st, t, is_same_tick,
+                    down_cap_raw or common_cap,
+                    down_d_raw or common_d,
+                    down_q_raw or common_q,
+                    line_no, 'down',
+                )
+                if t == 0 and not is_same_tick and not (up_st['has_init_cap'] and down_st['has_init_cap']):
+                    raise ValueError('initial t=0 capacity must be specified')
+            except ValueError as exc:
+                raise ValueError(f'{path}:{line_no}: {exc}') from None
+
+            prev_t = t
+            row_count += 1
+
+    if cols is None or row_count < 2 or prev_t <= 0:
+        raise ValueError(f'{path}: lines_v2 CSV file must have header and at least 2 rows ending at end_ms > 0')
+    if not (up_st['final_cap_zero'] and down_st['final_cap_zero']):
+        raise ValueError(f'{path}: final timestamp in lines_v2 CSV must explicitly set capacity to 0')
+
+    end_ms = prev_t
+
+    def finalize_dir(st: dict) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+        eff_cap: list[tuple[int, float]] = []
+        eff_delay: list[tuple[int, float]] = []
+        evs = st['events']
+        for idx, ev in enumerate(evs):
+            t_ev = ev['ms']
+            next_t = evs[idx + 1]['ms'] if idx + 1 < len(evs) else end_ms
+            exact_cap = sum(b['count'] for b in ev['exact_batches'] if not b['drop'] and b['count'] > 0)
+            exact_wd = sum(b['count'] * b['delay_ms'] for b in ev['exact_batches'] if not b['drop'] and b['count'] > 0)
+            steady_cap = sum(b['count'] for b in ev['steady_batches'] if not b['drop'] and b['count'] > 0)
+            steady_wd = sum(b['count'] * b['delay_ms'] for b in ev['steady_batches'] if not b['drop'] and b['count'] > 0)
+            prev_d = eff_delay[-1][1] if eff_delay else st['last_valid_delay']
+            tick_d = (exact_wd / exact_cap) if exact_cap > 0 else ((steady_wd / steady_cap) if steady_cap > 0 else prev_d)
+            hold_d = (steady_wd / steady_cap) if steady_cap > 0 else tick_d
+            if not eff_cap or eff_cap[-1][1] != exact_cap:
+                eff_cap.append((t_ev, exact_cap))
+            if not eff_delay or eff_delay[-1][1] != tick_d:
+                eff_delay.append((t_ev, tick_d))
+            if next_t > t_ev + 1:
+                if eff_cap[-1][1] != steady_cap:
+                    eff_cap.append((t_ev + 1, steady_cap))
+                if eff_delay[-1][1] != hold_d:
+                    eff_delay.append((t_ev + 1, hold_d))
+        if not eff_cap or eff_cap[-1][0] != end_ms:
+            eff_cap.append((end_ms, 0.0))
+        if not eff_delay:
+            eff_delay.append((0, st['last_valid_delay']))
+        return eff_cap, eff_delay
+
+    up_cap_pts, up_delay_pts = finalize_dir(up_st)
+    down_cap_pts, down_delay_pts = finalize_dir(down_st)
+
+    return {
+        'version': 2,
+        'end_ms': end_ms,
+        'up': up_cap_pts,
+        'down': down_cap_pts,
+        'up_delay': up_delay_pts if up_st['has_explicit_delay'] else None,
+        'down_delay': down_delay_pts if down_st['has_explicit_delay'] else None,
+        'up_events': up_st['events'],
+        'down_events': down_st['events'],
+        'up_queue_packets': up_st['initial_queue_packets'],
+        'down_queue_packets': down_st['initial_queue_packets'],
+    }
+
+
+def is_lines_v2_path(path: Path) -> bool:
+    """Return True if path resides under a lines_v2 directory tree or uses v2 queue columns."""
+    parts = {p.lower() for p in path.resolve().parts}
+    if 'lines_v2' in parts:
+        return True
+    return False
 
 
 def write_line_csv(
@@ -586,7 +920,13 @@ def discover(directory: Path, *, fast_duration: bool = False) -> list[dict]:
         if directory.suffix.lower() != '.csv':
             raise ValueError(f'unsupported scenario file: {directory}')
         name = directory.parent.name if directory.stem == 'line' else directory.stem
-        if fast_duration:
+        is_v2 = is_lines_v2_path(directory)
+        if is_v2:
+            parsed = parse_line_v2_csv(directory)
+            period_ms = parsed['end_ms']
+            has_ud = parsed['up_delay'] is not None
+            has_dd = parsed['down_delay'] is not None
+        elif fast_duration:
             period_ms, has_ud, has_dd = peek_line_csv_info(directory)
         else:
             parsed = parse_line_csv(directory)
@@ -600,6 +940,7 @@ def discover(directory: Path, *, fast_duration: bool = False) -> list[dict]:
             'period_ms': period_ms,
             'has_up_delay': has_ud,
             'has_down_delay': has_dd,
+            'is_v2': is_v2,
         }]
     if not directory.is_dir():
         raise ValueError(f'dataset directory not found: {directory}')
@@ -623,7 +964,13 @@ def discover(directory: Path, *, fast_duration: bool = False) -> list[dict]:
             raise ValueError(f'duplicate scenario name: {name}')
         seen.add(name)
         csv_path = csv_files[parent, name]
-        if fast_duration:
+        is_v2 = is_lines_v2_path(csv_path)
+        if is_v2:
+            parsed = parse_line_v2_csv(csv_path)
+            period_ms = parsed['end_ms']
+            has_ud = parsed['up_delay'] is not None
+            has_dd = parsed['down_delay'] is not None
+        elif fast_duration:
             period_ms, has_ud, has_dd = peek_line_csv_info(csv_path)
         else:
             parsed = parse_line_csv(csv_path)
@@ -637,6 +984,7 @@ def discover(directory: Path, *, fast_duration: bool = False) -> list[dict]:
             'period_ms': period_ms,
             'has_up_delay': has_ud,
             'has_down_delay': has_dd,
+            'is_v2': is_v2,
         })
     return scenarios
 

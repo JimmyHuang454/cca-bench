@@ -35,15 +35,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Select a dataset directory or one of its scenario directories.
 # Edit these settings, then run this script or `make bench`.
-LINES_DIR = ROOT / 'datasets/lines/pantheon'
+LINES_DIR = ROOT / 'datasets/lines/opennetlab-mmwave-5g'
 WORKLOADS = ['bulk', 'websearch', 'pageload', 'app', 'http2_mux_rr', 'http2_mux_srpt', 'wiki_2019u']
-CCS = ['westwood', 'illinois', 'veno', 'yeah', 'hybla']
 CCS = ['copa_nc', 'copa', 'bbr', 'cubic','copa_auto_v3','copa_auto_v3_nc','westwood', 'illinois', 'veno', 'yeah', 'hybla']
 REPEATS = 1
 TAIL_PERCENTILE = 98  # Tail percentile for qdelay, Norm Power, RCT, FCT Slowdown & rankings (e.g. 50, 90, 95, 99).
 RESUME = True  # False: rerun all combinations and replace their results.
 MAX_WORKERS = os.cpu_count() or 1  # Maximum concurrent ns-3 processes; 1 runs serially.
-WORKLOAD_MAX_SIMULATION_S = 12800.0  # Maximum simulated time from the start, not wall time.
+WORKLOAD_MAX_SIMULATION_S = 32800.0  # Maximum simulated time from the start, not wall time.
 # 场景未提供 up.delay.txt / down.delay.txt 时使用的默认单向基础延迟 (ms)；总基础 RTT = 2 * 该值。
 # 如跑无延迟文件的 5G/Lumos 场景，可直接在此调整（例如 10.0 ms -> 20 ms RTT，20.0 ms -> 40 ms RTT）。
 DEFAULT_ONE_WAY_DELAY_MS = 10.0
@@ -67,14 +66,16 @@ SIMULATION_SIGNATURE = '182f37063e9dd6a695b65af9d5419d7aaf98dcf7571b4f8f237a4973
 
 def result_directory(directory: Path) -> Path:
     resolved = directory.resolve()
-    try:
-        relative = resolved.relative_to((ROOT / 'datasets/lines').resolve())
-        if relative.parts:
-            if resolved.is_file() and relative.suffix.lower() == '.csv':
-                return RESULTS_DIR / relative.with_suffix('')
-            return RESULTS_DIR / relative
-    except ValueError:
-        pass
+    for base_name in ('lines', 'lines_v2'):
+        try:
+            relative = resolved.relative_to((ROOT / 'datasets' / base_name).resolve())
+            if relative.parts:
+                prefix = RESULTS_DIR if base_name == 'lines' else (RESULTS_DIR / 'v2')
+                if resolved.is_file() and relative.suffix.lower() == '.csv':
+                    return prefix / relative.with_suffix('')
+                return prefix / relative
+        except ValueError:
+            pass
     name = resolved.stem if resolved.is_file() and resolved.suffix.lower() == '.csv' else resolved.name
     return RESULTS_DIR / name
 
@@ -381,8 +382,9 @@ def main() -> int:
                                'duration_s': scenario['duration_s'], 'status': 'failed', 'error': ''}
                         files = scenario['files']
                         stop_s = scenario['duration_s'] if wk == 'bulk' else WORKLOAD_MAX_SIMULATION_S
+                        profile_arg = '--profile=lines_v2' if scenario.get('is_v2') else '--profile=lines'
                         cmd = [
-                            str(BINARY), '--profile=lines', f'--lineFile={files["line"]}',
+                            str(BINARY), profile_arg, f'--lineFile={files["line"]}',
                             f'--stopTime={stop_s}', f'--ccs={cc}', f'--run={repeat}',
                             f'--defaultDelayMs={DEFAULT_ONE_WAY_DELAY_MS}',
                             f'--segmentSize={TCP_SEGMENT_SIZE_BYTES}',

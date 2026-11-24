@@ -1,0 +1,7 @@
+time,cap,delay,queue,comment
+0,2,20,400,"init: 2 pkts/ms @ 20ms, queue=400 pkts"
+1,2,20,,1ms: first 2 pkts @ 20ms
+1,1,30,,1ms: 3rd pkt @ 30ms (HARQ retx)
+1,1,-1,,1ms: 4th pkt dropped (delay=-1)
+2,3,,,2ms: 3 pkts/ms continuing last valid delay (30ms) & queue (400)
+1000,0,,,end

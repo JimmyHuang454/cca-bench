@@ -493,6 +493,8 @@ main(int argc, char* argv[])
                         "Invalid --tailPercentile (expected (0, 100]): " << tailPercentile);
 
     std::vector<LinePoint> downCapacityLines;
+    LineV2ScenarioData v2Scenario;
+    const bool isLinesProfile = (profile == "lines" || profile == "lines_v2");
     if (profile == "lines")
     {
         NS_ABORT_MSG_IF(lineFile.empty(), "--lineFile CSV path is required for --profile=lines");
@@ -506,7 +508,20 @@ main(int argc, char* argv[])
         bottleneckDelayMs = 0;
         g_warmup = 0;
     }
-    if (baseRttMs > 0.0 && profile != "lines")
+    else if (profile == "lines_v2")
+    {
+        NS_ABORT_MSG_IF(lineFile.empty(), "--lineFile CSV path is required for --profile=lines_v2");
+        NS_ABORT_MSG_IF(defaultDelayMs < 0 || !std::isfinite(defaultDelayMs), "Invalid default delay");
+        v2Scenario = ReadLineV2Csv(lineFile, defaultDelayMs);
+        g_upCapacity = v2Scenario.up.effectiveCapacity;
+        downCapacityLines = v2Scenario.down.effectiveCapacity;
+        g_upDelay = v2Scenario.up.effectiveDelay;
+        g_downDelay = v2Scenario.down.effectiveDelay;
+        accessDelayMs = 0;
+        bottleneckDelayMs = 0;
+        g_warmup = 0;
+    }
+    if (baseRttMs > 0.0 && !isLinesProfile)
     {
         if (!delayTrace.empty())
         {
@@ -604,7 +619,7 @@ main(int argc, char* argv[])
             sched.push_back({t, cap, randomLoss, "rate-change"});
         }
     }
-    else if (profile == "mahimahi" || profile == "lines")
+    else if (profile == "mahimahi" || isLinesProfile)
     {
         // The devices only have to outrun the trace.
         sched.push_back({0.0, 10000.0, 0.0, "start"});
@@ -694,7 +709,7 @@ main(int argc, char* argv[])
     PointToPointHelper access;
     access.SetDeviceAttribute(
         "DataRate",
-        StringValue((profile == "lines" || profile == "mahimahi") ? "10Gbps" : "1Gbps"));
+        StringValue((isLinesProfile || profile == "mahimahi") ? "10Gbps" : "1Gbps"));
     access.SetChannelAttribute("Delay", TimeValue(MilliSeconds(accessDelayMs)));
 
     PointToPointHelper bottleneck;
@@ -768,6 +783,15 @@ main(int argc, char* argv[])
         g_reverseDevice->SetReceiveErrorModel(g_mmDataGate);
         g_mmAckGate = CreateObject<MahimahiGate>();
         g_mmAckGate->SetupLines(g_forwardDevice, downCapacityLines, queueBytes, g_downDelay);
+        g_forwardDevice->SetReceiveErrorModel(g_mmAckGate);
+    }
+    else if (profile == "lines_v2")
+    {
+        g_mmDataGate = CreateObject<MahimahiGate>();
+        g_mmDataGate->SetupLinesV2(g_reverseDevice, v2Scenario.up, queueBytes);
+        g_reverseDevice->SetReceiveErrorModel(g_mmDataGate);
+        g_mmAckGate = CreateObject<MahimahiGate>();
+        g_mmAckGate->SetupLinesV2(g_forwardDevice, v2Scenario.down, queueBytes);
         g_forwardDevice->SetReceiveErrorModel(g_mmAckGate);
     }
     else if (profile == "mahimahi")
@@ -940,7 +964,7 @@ main(int argc, char* argv[])
         sumSq += tput[i] * tput[i];
     }
     double avgCap = g_capacityIntegral / std::max(stopTime - g_warmup, 1e-3);
-    if (profile == "lines")
+    if (isLinesProfile)
     {
         avgCap = LineIntegral(g_upCapacity, stopTime * 1000.0, g_linePeriodMs) * 12.0 / (stopTime * 1000.0);
     }
@@ -949,7 +973,7 @@ main(int argc, char* argv[])
     if (evalJson)
     {
         double effBaseRttMs = (baseRttMs > 0.0) ? baseRttMs : (2.0 * (bottleneckDelayMs + accessDelayMs));
-        if (profile == "lines")
+        if (isLinesProfile)
         {
             const double durMs = std::max(stopTime * 1000.0, 1e-3);
             effBaseRttMs = (LineIntegral(g_upDelay, durMs, g_linePeriodMs) +
@@ -971,7 +995,7 @@ main(int argc, char* argv[])
             delivPkts = g_mmDataGate->GetDeliveredPkts();
             dropPkts = g_mmDataGate->GetDroppedPkts();
         }
-        if (qd.empty() && profile != "lines")
+        if (qd.empty() && !isLinesProfile)
         {
             const auto& rttSrc = (!g_rttSamples.empty() && !g_rttSamples[0].empty())
                                      ? g_rttSamples[0]
@@ -1049,7 +1073,7 @@ main(int argc, char* argv[])
                     double thrMbps = (static_cast<double>(sz) * 8.0) / (rctS * 1e6);
                     qoeSum += (thrMbps * 0.5) / std::max(rcts[i], 1.0) * 100.0;
                     double requestBase = effBaseRttMs;
-                    if (profile == "lines" && i < wkArrSec.size())
+                    if (isLinesProfile && i < wkArrSec.size())
                     {
                         int64_t t = static_cast<int64_t>(wkArrSec[i] * 1000.0);
                         requestBase = PeriodicLineValue(g_upDelay, t) + PeriodicLineValue(g_downDelay, t);

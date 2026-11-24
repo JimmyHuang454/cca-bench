@@ -519,6 +519,470 @@ LineScenarioData ReadLineCsv(const std::string& file, double defaultDelayMs)
     return out;
 }
 
+namespace {
+
+bool ParseV2UnsignedInt(const std::string& raw, int64_t maxVal, int64_t& outVal)
+{
+    const std::string s = TrimStr(raw);
+    if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false;
+    std::istringstream iss(s);
+    int64_t val = 0;
+    iss >> val;
+    if (iss.fail() || !iss.eof() || val < 0 || val > maxVal) return false;
+    outVal = val;
+    return true;
+}
+
+bool ParseV2NonNegativeFloat(const std::string& raw, double maxVal, double& outVal)
+{
+    const std::string s = TrimStr(raw);
+    if (s.empty()) return false;
+    bool hasDigit = false;
+    int dotCount = 0;
+    for (char ch : s)
+    {
+        if (ch >= '0' && ch <= '9')
+        {
+            hasDigit = true;
+        }
+        else if (ch == '.')
+        {
+            if (++dotCount > 1) return false;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    if (!hasDigit) return false;
+    std::istringstream iss(s);
+    double val = 0.0;
+    iss >> val;
+    if (iss.fail() || !iss.eof() || !std::isfinite(val) || val < 0.0 || val > maxVal) return false;
+    outVal = val;
+    return true;
+}
+
+bool ParseV2DelayOrDrop(const std::string& raw, double& outDelayMs, bool& outDrop)
+{
+    const std::string s = TrimStr(raw);
+    if (s.empty()) return false;
+    if (s == "-1")
+    {
+        outDrop = true;
+        outDelayMs = -1.0;
+        return true;
+    }
+    double val = 0.0;
+    if (!ParseV2NonNegativeFloat(s, 100000.0, val)) return false;
+    outDrop = false;
+    outDelayMs = val;
+    return true;
+}
+
+struct V2DirParserState {
+    double lastValidDelay{10.0};
+    bool hasExplicitDelay{false};
+    bool hasExplicitQueue{false};
+    uint64_t initialQueuePackets{0};
+    uint64_t lastQueuePackets{0};
+    double lastSteadyCap{0.0};
+    bool hasInitCap{false};
+    bool finalCapZero{false};
+    std::vector<LineV2TickEvent> events;
+};
+
+void ProcessV2DirectionRow(
+    V2DirParserState& st,
+    int64_t t,
+    bool isSameTick,
+    const std::string& capRaw,
+    const std::string& delayRaw,
+    const std::string& queueRaw,
+    const std::string& file,
+    unsigned lineNo,
+    const char* dirLabel)
+{
+    bool haveCap = false;
+    double capVal = 0.0;
+    if (!capRaw.empty())
+    {
+        NS_ABORT_MSG_UNLESS(ParseV2NonNegativeFloat(capRaw, 100000.0, capVal),
+                            "Invalid " << dirLabel << " cap in " << file << ":" << lineNo);
+        haveCap = true;
+        st.hasInitCap = true;
+    }
+
+    bool haveDelay = false;
+    double delayVal = 0.0;
+    bool isDrop = false;
+    if (!delayRaw.empty())
+    {
+        NS_ABORT_MSG_UNLESS(ParseV2DelayOrDrop(delayRaw, delayVal, isDrop),
+                            "Invalid " << dirLabel << " delay in " << file << ":" << lineNo);
+        haveDelay = true;
+        if (!isDrop)
+        {
+            st.lastValidDelay = delayVal;
+            st.hasExplicitDelay = true;
+        }
+    }
+
+    bool haveQueue = false;
+    int64_t queueVal = 0;
+    if (!queueRaw.empty())
+    {
+        NS_ABORT_MSG_UNLESS(ParseV2UnsignedInt(queueRaw, 1000000LL, queueVal),
+                            "Invalid " << dirLabel << " queue in " << file << ":" << lineNo);
+        haveQueue = true;
+        if (!st.hasExplicitQueue)
+        {
+            st.initialQueuePackets = static_cast<uint64_t>(queueVal);
+            st.hasExplicitQueue = true;
+        }
+        st.lastQueuePackets = static_cast<uint64_t>(queueVal);
+    }
+
+    if (!isSameTick)
+    {
+        LineV2TickEvent ev;
+        ev.ms = t;
+        if (haveQueue)
+        {
+            ev.hasQueueUpdate = true;
+            ev.queuePackets = static_cast<uint64_t>(queueVal);
+        }
+        if (haveCap)
+        {
+            if (haveDelay && isDrop)
+            {
+                if (capVal > 0.0)
+                {
+                    ev.exactBatches.push_back({capVal, st.lastValidDelay, true});
+                    if (st.lastSteadyCap > 0.0)
+                    {
+                        ev.steadyBatches.push_back({st.lastSteadyCap, st.lastValidDelay, false});
+                    }
+                    st.finalCapZero = false;
+                }
+                else
+                {
+                    st.lastSteadyCap = 0.0;
+                    st.finalCapZero = true;
+                }
+            }
+            else
+            {
+                st.lastSteadyCap = capVal;
+                if (capVal > 0.0)
+                {
+                    LineV2SlotBatch batch{capVal, st.lastValidDelay, false};
+                    ev.exactBatches.push_back(batch);
+                    ev.steadyBatches.push_back(batch);
+                }
+                st.finalCapZero = (capVal == 0.0);
+            }
+        }
+        else
+        {
+            if (haveDelay && isDrop)
+            {
+                NS_ABORT_MSG_UNLESS(false, "Drop delay=-1 requires explicit cap in " << file << ":" << lineNo);
+            }
+            if (st.lastSteadyCap > 0.0)
+            {
+                LineV2SlotBatch batch{st.lastSteadyCap, st.lastValidDelay, false};
+                ev.exactBatches.push_back(batch);
+                ev.steadyBatches.push_back(batch);
+            }
+            st.finalCapZero = (st.lastSteadyCap == 0.0);
+        }
+        st.events.push_back(std::move(ev));
+    }
+    else
+    {
+        NS_ABORT_MSG_UNLESS(!st.events.empty() && st.events.back().ms == t,
+                            "Internal tick mismatch in " << file << ":" << lineNo);
+        LineV2TickEvent& ev = st.events.back();
+        if (haveQueue)
+        {
+            ev.hasQueueUpdate = true;
+            ev.queuePackets = static_cast<uint64_t>(queueVal);
+        }
+        if (haveCap)
+        {
+            if (haveDelay && isDrop)
+            {
+                if (capVal > 0.0)
+                {
+                    ev.exactBatches.push_back({capVal, st.lastValidDelay, true});
+                }
+                else if (ev.steadyBatches.empty())
+                {
+                    st.lastSteadyCap = 0.0;
+                    st.finalCapZero = true;
+                }
+            }
+            else
+            {
+                if (capVal > 0.0)
+                {
+                    LineV2SlotBatch batch{capVal, st.lastValidDelay, false};
+                    ev.exactBatches.push_back(batch);
+                    ev.steadyBatches.push_back(batch);
+                }
+                double steadySum = 0.0;
+                for (const auto& b : ev.steadyBatches) steadySum += b.count;
+                st.lastSteadyCap = steadySum;
+                st.finalCapZero = (steadySum == 0.0 && ev.exactBatches.empty());
+            }
+        }
+        else if (haveDelay && !isDrop)
+        {
+            for (auto& b : ev.steadyBatches) b.delayMs = st.lastValidDelay;
+        }
+        else if (haveDelay && isDrop)
+        {
+            NS_ABORT_MSG_UNLESS(false, "Drop delay=-1 requires explicit cap in " << file << ":" << lineNo);
+        }
+    }
+}
+
+void FinalizeV2DirectionSchedule(
+    const V2DirParserState& st,
+    int64_t endMs,
+    LineV2DirectionSchedule& out)
+{
+    out.endMs = endMs;
+    out.hasExplicitDelay = st.hasExplicitDelay;
+    out.hasExplicitQueue = st.hasExplicitQueue;
+    out.initialQueuePackets = st.initialQueuePackets;
+    out.events = st.events;
+
+    for (size_t i = 0; i < out.events.size(); ++i)
+    {
+        const auto& ev = out.events[i];
+        const int64_t t = ev.ms;
+        const int64_t nextT = (i + 1 < out.events.size()) ? out.events[i + 1].ms : endMs;
+        double exactCap = 0.0;
+        double exactWeightedDelay = 0.0;
+        for (const auto& b : ev.exactBatches)
+        {
+            if (!b.drop && b.count > 0.0)
+            {
+                exactCap += b.count;
+                exactWeightedDelay += b.count * b.delayMs;
+            }
+        }
+        double steadyCap = 0.0;
+        double steadyWeightedDelay = 0.0;
+        for (const auto& b : ev.steadyBatches)
+        {
+            if (!b.drop && b.count > 0.0)
+            {
+                steadyCap += b.count;
+                steadyWeightedDelay += b.count * b.delayMs;
+            }
+        }
+        const double prevDelay = out.effectiveDelay.empty() ? st.lastValidDelay : out.effectiveDelay.back().value;
+        const double tickDelay = (exactCap > 0.0)
+                                     ? (exactWeightedDelay / exactCap)
+                                     : ((steadyCap > 0.0) ? (steadyWeightedDelay / steadyCap) : prevDelay);
+        const double holdDelay = (steadyCap > 0.0) ? (steadyWeightedDelay / steadyCap) : tickDelay;
+
+        if (out.effectiveCapacity.empty() || out.effectiveCapacity.back().value != exactCap)
+        {
+            out.effectiveCapacity.push_back({t, exactCap});
+        }
+        if (out.effectiveDelay.empty() || out.effectiveDelay.back().value != tickDelay)
+        {
+            out.effectiveDelay.push_back({t, tickDelay});
+        }
+        if (nextT > t + 1)
+        {
+            if (out.effectiveCapacity.back().value != steadyCap)
+            {
+                out.effectiveCapacity.push_back({t + 1, steadyCap});
+            }
+            if (out.effectiveDelay.back().value != holdDelay)
+            {
+                out.effectiveDelay.push_back({t + 1, holdDelay});
+            }
+        }
+    }
+    if (out.effectiveCapacity.empty() || out.effectiveCapacity.back().ms != endMs)
+    {
+        out.effectiveCapacity.push_back({endMs, 0.0});
+    }
+    if (out.effectiveDelay.empty())
+    {
+        out.effectiveDelay.push_back({0, st.lastValidDelay});
+    }
+}
+
+} // namespace
+
+LineV2ScenarioData ReadLineV2Csv(const std::string& file, double defaultDelayMs)
+{
+    NS_ABORT_MSG_UNLESS(std::isfinite(defaultDelayMs) && defaultDelayMs >= 0.0,
+                        "Invalid defaultDelayMs: " << defaultDelayMs);
+    std::ifstream in(file);
+    NS_ABORT_MSG_UNLESS(in.good(), "Cannot open lines_v2 CSV file " << file);
+
+    static const std::set<std::string> kAllowedV2Cols = {
+        "time", "cap", "up_cap", "down_cap",
+        "delay", "up_delay", "down_delay",
+        "queue", "up_queue", "down_queue", "comment"
+    };
+
+    std::map<std::string, size_t> cols;
+    size_t ncols = 0;
+    size_t tIdx = 0;
+    bool hasCap = false, hasUpCap = false, hasDownCap = false;
+    size_t capIdx = 0, upCapIdx = 0, downCapIdx = 0;
+    bool hasDelay = false, hasUpDelay = false, hasDownDelay = false;
+    size_t delayIdx = 0, upDelayIdx = 0, downDelayIdx = 0;
+    bool hasQueue = false, hasUpQueue = false, hasDownQueue = false;
+    size_t queueIdx = 0, upQueueIdx = 0, downQueueIdx = 0;
+
+    V2DirParserState upSt, downSt;
+    upSt.lastValidDelay = defaultDelayMs;
+    downSt.lastValidDelay = defaultDelayMs;
+
+    int64_t prevT = -1;
+    size_t rowCount = 0;
+    std::string raw;
+    unsigned lineNo = 0;
+    std::vector<std::string> fields;
+
+    while (std::getline(in, raw))
+    {
+        ++lineNo;
+        if (lineNo == 1 && raw.size() >= 3 &&
+            static_cast<unsigned char>(raw[0]) == 0xEF &&
+            static_cast<unsigned char>(raw[1]) == 0xBB &&
+            static_cast<unsigned char>(raw[2]) == 0xBF)
+        {
+            raw.erase(0, 3);
+        }
+        const std::string trimmed = TrimStr(raw);
+        if (trimmed.empty() || trimmed[0] == '#') continue;
+
+        NS_ABORT_MSG_UNLESS(ParseCsvRow(raw, fields),
+                            "Malformed CSV row in " << file << ":" << lineNo);
+
+        if (cols.empty())
+        {
+            ncols = fields.size();
+            for (size_t i = 0; i < ncols; ++i)
+            {
+                const std::string name = ToLowerStr(TrimStr(fields[i]));
+                NS_ABORT_MSG_UNLESS(!name.empty() && kAllowedV2Cols.count(name) && !cols.count(name),
+                                    "Invalid or duplicate lines_v2 CSV column '" << fields[i]
+                                    << "' in " << file << ":" << lineNo);
+                cols[name] = i;
+            }
+            NS_ABORT_MSG_UNLESS(cols.count("time"), "Missing time column in " << file << ":" << lineNo);
+            tIdx = cols["time"];
+            if (cols.count("cap")) { hasCap = true; capIdx = cols["cap"]; }
+            if (cols.count("up_cap")) { hasUpCap = true; upCapIdx = cols["up_cap"]; }
+            if (cols.count("down_cap")) { hasDownCap = true; downCapIdx = cols["down_cap"]; }
+            NS_ABORT_MSG_UNLESS((hasCap || hasUpCap) && (hasCap || hasDownCap),
+                                "Must provide cap or both up_cap and down_cap in " << file);
+            if (cols.count("delay")) { hasDelay = true; delayIdx = cols["delay"]; }
+            if (cols.count("up_delay")) { hasUpDelay = true; upDelayIdx = cols["up_delay"]; }
+            if (cols.count("down_delay")) { hasDownDelay = true; downDelayIdx = cols["down_delay"]; }
+            if (cols.count("queue")) { hasQueue = true; queueIdx = cols["queue"]; }
+            if (cols.count("up_queue")) { hasUpQueue = true; upQueueIdx = cols["up_queue"]; }
+            if (cols.count("down_queue")) { hasDownQueue = true; downQueueIdx = cols["down_queue"]; }
+            continue;
+        }
+
+        NS_ABORT_MSG_UNLESS(fields.size() <= ncols,
+                            "Too many CSV columns in " << file << ":" << lineNo);
+        if (fields.size() < ncols) fields.resize(ncols);
+
+        int64_t t = 0;
+        NS_ABORT_MSG_UNLESS(ParseV2UnsignedInt(fields[tIdx], 1000000000000LL, t),
+                            "Invalid unitless integer time in " << file << ":" << lineNo);
+        if (rowCount == 0)
+        {
+            NS_ABORT_MSG_UNLESS(t == 0, "First CSV row must start at time=0 in " << file << ":" << lineNo);
+        }
+        else
+        {
+            NS_ABORT_MSG_UNLESS(t >= prevT, "time must be non-decreasing in " << file << ":" << lineNo);
+        }
+
+        const bool isSameTick = (rowCount > 0 && t == prevT);
+
+        const std::string commonCap = hasCap ? TrimStr(fields[capIdx]) : std::string{};
+        const std::string upCapRaw = hasUpCap ? TrimStr(fields[upCapIdx]) : std::string{};
+        const std::string downCapRaw = hasDownCap ? TrimStr(fields[downCapIdx]) : std::string{};
+        if (!commonCap.empty())
+        {
+            double dummy = 0.0;
+            NS_ABORT_MSG_UNLESS(ParseV2NonNegativeFloat(commonCap, 100000.0, dummy),
+                                "Invalid cap in " << file << ":" << lineNo);
+        }
+
+        const std::string commonDelay = hasDelay ? TrimStr(fields[delayIdx]) : std::string{};
+        const std::string upDelayRaw = hasUpDelay ? TrimStr(fields[upDelayIdx]) : std::string{};
+        const std::string downDelayRaw = hasDownDelay ? TrimStr(fields[downDelayIdx]) : std::string{};
+        if (!commonDelay.empty())
+        {
+            double dummyD = 0.0;
+            bool dummyDrop = false;
+            NS_ABORT_MSG_UNLESS(ParseV2DelayOrDrop(commonDelay, dummyD, dummyDrop),
+                                "Invalid delay in " << file << ":" << lineNo);
+        }
+
+        const std::string commonQueue = hasQueue ? TrimStr(fields[queueIdx]) : std::string{};
+        const std::string upQueueRaw = hasUpQueue ? TrimStr(fields[upQueueIdx]) : std::string{};
+        const std::string downQueueRaw = hasDownQueue ? TrimStr(fields[downQueueIdx]) : std::string{};
+        if (!commonQueue.empty())
+        {
+            int64_t dummyQ = 0;
+            NS_ABORT_MSG_UNLESS(ParseV2UnsignedInt(commonQueue, 1000000LL, dummyQ),
+                                "Invalid queue in " << file << ":" << lineNo);
+        }
+
+        ProcessV2DirectionRow(
+            upSt, t, isSameTick,
+            !upCapRaw.empty() ? upCapRaw : commonCap,
+            !upDelayRaw.empty() ? upDelayRaw : commonDelay,
+            !upQueueRaw.empty() ? upQueueRaw : commonQueue,
+            file, lineNo, "up");
+
+        ProcessV2DirectionRow(
+            downSt, t, isSameTick,
+            !downCapRaw.empty() ? downCapRaw : commonCap,
+            !downDelayRaw.empty() ? downDelayRaw : commonDelay,
+            !downQueueRaw.empty() ? downQueueRaw : commonQueue,
+            file, lineNo, "down");
+
+        if (t == 0 && (!isSameTick))
+        {
+            NS_ABORT_MSG_UNLESS(upSt.hasInitCap && downSt.hasInitCap,
+                                "Initial t=0 capacity required in " << file << ":" << lineNo);
+        }
+
+        prevT = t;
+        ++rowCount;
+    }
+
+    NS_ABORT_MSG_UNLESS(!cols.empty() && rowCount >= 2 && prevT > 0,
+                        "lines_v2 CSV file must contain header and at least 2 rows ending at end_ms > 0: " << file);
+    NS_ABORT_MSG_UNLESS(upSt.finalCapZero && downSt.finalCapZero,
+                        "Final timestamp in lines_v2 CSV file must explicitly set capacity to 0: " << file);
+
+    LineV2ScenarioData out;
+    out.endMs = prevT;
+    FinalizeV2DirectionSchedule(upSt, out.endMs, out.up);
+    FinalizeV2DirectionSchedule(downSt, out.endMs, out.down);
+    return out;
+}
+
 double BaseRttNow()
 {
     int64_t t = Simulator::Now().GetMilliSeconds();
