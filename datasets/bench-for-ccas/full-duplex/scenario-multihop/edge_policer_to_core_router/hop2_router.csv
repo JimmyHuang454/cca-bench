@@ -1,0 +1,4 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,4,8,80,跳 2 下游慢速路由器: 上行 4 包/ms(48 Mbps) / 8 ms / 80 包队列
+0,D,40,8,400,跳 2 下行: 480 Mbps / 8 ms / 400 包
+10000,B,0,,,结束行

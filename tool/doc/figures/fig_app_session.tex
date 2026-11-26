@@ -1,0 +1,82 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc,fit}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pplum}{RGB}{123,78,158}
+\definecolor{pslate}{RGB}{88,98,110}
+
+\tikzset{
+  >={Stealth[length=5.5pt,width=3.8pt]},
+  actor/.style={draw=pnavy!85,fill=pnavy!12,rounded corners=4pt,line width=0.9pt,align=center,font=\small\bfseries,text=pnavy,minimum width=3.6cm,minimum height=0.95cm},
+  ntpnode/.style={draw=pamber!90!black,fill=pamber!14,rounded corners=4pt,line width=0.9pt,align=center,font=\scriptsize\bfseries,text=pamber!90!black,minimum width=3.1cm,minimum height=0.88cm},
+  phasebox/.style={draw=#1!70,fill=#1!6,rounded corners=4pt,dashed,line width=0.75pt},
+  phasetag/.style={draw=#1!85!black,fill=#1!18,rounded corners=2.5pt,font=\scriptsize\bfseries,text=#1!85!black,inner sep=3.5pt},
+  msg/.style={->,line width=1.35pt,draw=#1!85!black},
+  thbox/.style={draw=#1!80!black,fill=white,rounded corners=2.5pt,font=\tiny,align=center,inner sep=3.5pt,minimum width=3.0cm},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % ====== 角色头部与生命线 ======
+  \node[actor] (app) at (2.2, 11.75) {探测客户端 App\\{\tiny 绑定有线网口（PC / Type-C RJ45）}};
+  \node[ntpnode] (ntp) at (7.6, 11.75) {公共 NTP 授时源\\{\tiny 稳定对称网预校时（仅阶段零）}};
+  \node[actor] (srv) at (13.0, 11.75) {公网探测服务端\\{\tiny \texttt{trace-server}（自动合成与落盘）}};
+
+  \draw[line width=1.1pt,pslate!55] (2.2, 11.25) -- (2.2, 0.0);
+  \draw[line width=0.9pt,pamber!55,dashed] (7.6, 11.28) -- (7.6, 9.20);
+  \draw[line width=1.1pt,pslate!55] (13.0, 11.25) -- (13.0, 0.0);
+
+  % ====== 阶段零：稳定网络 NTP 偏移与晶振频偏联合预校时（可选） ======
+  \draw[phasebox=pamber] (0.0, 9.12) rectangle (15.2, 10.98);
+  \node[phasetag=pamber,anchor=north west] at (0.18, 10.83) {阶段零（可选）：App 点击「校对时间」在稳定网完成联合预校时（锁定 $\hat{\delta}_{\mathrm{ref}}, \hat{\beta}_{\mathrm{osc}}$）};
+
+  \draw[<->,line width=1.3pt,pamber!90!black] (2.2, 9.70) -- node[above,font=\scriptsize,text=pamber!90!black] {手动触发多轮 SNTP，锁定 $(\hat{\delta}_{\mathrm{c}}, \hat{\beta}_{\mathrm{c}})$} node[below,font=\tiny,text=pslate] {2--5\,min 标定频偏；跳过则直接进阶段一} (7.6, 9.70);
+  \draw[<->,line width=1.3pt,pamber!90!black] (7.6, 9.70) -- node[above,font=\scriptsize,text=pamber!90!black] {常驻滑动窗口，锁定 $(\hat{\delta}_{\mathrm{s}}, \hat{\beta}_{\mathrm{s}})$} node[below,font=\tiny,text=pslate] {机房稳定网持续跟踪（$<0.1$\,ppm）} (13.0, 9.70);
+
+  % ====== 阶段一：TCP 控制面握手鉴权 ======
+  \draw[phasebox=pnavy] (0.0, 6.60) rectangle (15.2, 8.90);
+  \node[phasetag=pnavy,anchor=north west] at (0.18, 8.75) {阶段一：目标链路 TCP 控制面握手与安全鉴权};
+
+  \draw[msg=pnavy] (13.0, 7.90) -- node[above,font=\scriptsize,text=pnavy] {1. 下发 16\,B 随机挑战 \texttt{Nonce}} (2.2, 7.90);
+  \draw[msg=pnavy] (2.2, 7.34) -- node[above,font=\scriptsize,text=pnavy] {2. \texttt{AUTH <HMAC-SHA256> <duration> <max\_rate> <clock\_sync>}} (13.0, 7.34);
+  \draw[msg=pnavy] (13.0, 6.80) -- node[above,font=\scriptsize,text=pnavy] {3. 鉴权通过：\texttt{OK <session\_id> <udp\_port>} + 10\,ms PMTU 探测（防 PPPoE 分片）} (2.2, 6.80);
+
+  % ====== 阶段二：UDP 全双工独立脉冲探测 ======
+  \draw[phasebox=pteal] (0.0, 2.75) rectangle (15.2, 6.30);
+  \node[phasetag=pteal,anchor=north west] at (0.18, 6.15) {阶段二：UDP 全双工同步脉冲探测（\texttt{SO\_TIMESTAMPNS} RX + 自旋对齐 TX）};
+
+  % 双端线程小框
+  \node[thbox=pblue] (app_tx) at (2.2, 4.95) {\textbf{App TX Pacer 线程}\\自旋对齐发上行包};
+  \node[thbox=pteal] (app_rx) at (2.2, 3.45) {\textbf{App RX 阻塞线程}\\记录下行 \texttt{rx\_us} 与 \texttt{seq}};
+
+  \node[thbox=pblue] (srv_rx) at (13.0, 4.95) {\textbf{Server RX 阻塞线程}\\记录上行 \texttt{rx\_us} 与 \texttt{seq}};
+  \node[thbox=pteal] (srv_tx) at (13.0, 3.45) {\textbf{Server TX Pacer 线程}\\自旋对齐发下行包};
+
+  % 原子回显联动
+  \draw[<->,dashed,thick,pamber!90!black] (app_tx.south) -- node[right,font=\tiny\bfseries,text=pamber!90!black] {Atomic 同步 \texttt{echo\_tx}} (app_rx.north);
+  \draw[<->,dashed,thick,pamber!90!black] (srv_rx.south) -- node[left,font=\tiny\bfseries,text=pamber!90!black] {Atomic 同步 \texttt{echo\_tx}} (srv_tx.north);
+
+  % 上下行 UDP 探测流
+  \draw[msg=pblue,line width=1.8pt] (app_tx.east) -- node[above,font=\scriptsize\bfseries,text=pblue!90!black] {上行 (\texttt{dir=U})：200\,ms 探底 + PMTU 大包 + 同步排空} node[below,font=\tiny,text=pslate] {36\,B 头：\texttt{seq, tx\_us}($\hat{\delta},\hat{\beta}$), \texttt{echo\_tx, echo\_hold\_us}} (srv_rx.west);
+  \draw[msg=pteal,line width=1.8pt] (srv_tx.west) -- node[above,font=\scriptsize\bfseries,text=pteal!90!black] {下行 (\texttt{dir=D})：同步微排空，保障纯净 $\mathrm{RTT}_{\min}$ 自检} node[below,font=\tiny,text=pslate] {50\,ms 两段式追速 + 自适应早停窗口} (app_rx.east);
+
+  % ====== 阶段三：日志汇合、解混叠合成与预览 ======
+  \draw[phasebox=pplum] (0.0, 0.15) rectangle (15.2, 2.45);
+  \node[phasetag=pplum,anchor=north west] at (0.18, 2.30) {阶段三：日志汇合、残余漂移消除与 6 列 \texttt{Lines} 落盘};
+
+  \draw[msg=pplum] (2.2, 1.38) -- node[above,font=\scriptsize,text=pplum!90!black] {4. TCP 上传下行到达日志（33\,B/条）+ 人工物理打标事件} (13.0, 1.38);
+  \node[draw=pamber!85!black,fill=pamber!14,rounded corners=2.5pt,font=\tiny\bfseries,text=pamber!90!black,align=center,inner sep=3.5pt] (synth) at (13.0, 0.62) {残余漂移消除 + $\mathrm{RTT}_{\min}$ 核验};
+  \draw[msg=pplum] (synth.west) -- node[above,font=\scriptsize,text=pplum!90!black] {5. 回传摘要统计与 6 列 \texttt{Lines} CSV 预览（审核后落盘）} (2.2, 0.62);
+
+\end{tikzpicture}
+\end{document}

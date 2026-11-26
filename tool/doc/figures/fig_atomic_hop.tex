@@ -1,0 +1,126 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric}
+
+% Okabe-Ito 学术配色
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pslate}{RGB}{88,98,110}
+\definecolor{bglight}{RGB}{248,250,252}
+
+\tikzset{
+  >={Stealth[length=6pt,width=4.2pt]},
+  nodecard/.style={draw=pnavy!70,fill=bglight,rounded corners=5pt,line width=0.9pt},
+  speedtag/.style={draw=#1!90!black,fill=#1!18,rounded corners=2.5pt,line width=0.75pt,align=center,font=\scriptsize\bfseries,text=#1!85!black,inner sep=3.5pt},
+  rxbox/.style={draw=pslate!75,fill=white,rounded corners=3pt,line width=0.7pt,align=center,font=\scriptsize,text=pslate!90!black,inner sep=4pt},
+  pktfill/.style={draw=#1!85!black,fill=#1!45,minimum width=3.2mm,minimum height=4.8mm,inner sep=0pt,rounded corners=0.8pt},
+  pktempty/.style={draw=#1!45,fill=white,dashed,minimum width=3.2mm,minimum height=4.8mm,inner sep=0pt,rounded corners=0.8pt},
+  pktdrop/.style={draw=pcrimson,fill=pcrimson!22,minimum width=3.2mm,minimum height=4.8mm,inner sep=0pt,rounded corners=0.8pt},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % ====== 左侧节点：家庭路由器（WAN 瓶颈侧） ======
+  \draw[nodecard] (0,0) rectangle (6.0,6.4);
+  \fill[pnavy!12,rounded corners=4pt] (0.04,5.70) rectangle (5.96,6.36);
+  \node[font=\small\bfseries,text=pnavy] at (3.0,6.03) {家庭路由器（WAN 瓶颈侧）};
+
+  % 左上：上行发送端（路由转发 -> 发送队列 -> 速率闸门）
+  \node[rxbox,minimum width=1.22cm,minimum height=1.12cm] (pc_os) at (0.88,4.15) {路由\\转发\\{\tiny 电脑千兆入}};
+  % 发送队列槽位（U）
+  \draw[draw=pblue!85!black,fill=pblue!6,rounded corners=2.5pt,line width=0.8pt] (1.82,3.70) rectangle (3.92,4.60);
+  \node[font=\tiny\bfseries,text=pblue!85!black] at (2.87,4.82) {发送队列（\texttt{queue = 300 包}）};
+  \node[pktempty=pblue] at (2.09,4.15) {};
+  \node[pktempty=pblue] at (2.48,4.15) {};
+  \node[pktfill=pblue]  at (2.87,4.15) {};
+  \node[pktfill=pblue]  at (3.26,4.15) {};
+  \node[pktfill=pblue]  at (3.65,4.15) {};
+  % 路由器队列超限丢包箭头
+  \draw[->,thick,pcrimson,dashed] (1.62,4.38) to[out=95,in=180] (2.15,5.30) node[right,font=\tiny\bfseries,text=pcrimson] {超限 $\to$ 队尾丢包};
+  % 速率闸门
+  \node[speedtag=pblue,minimum width=1.30cm,minimum height=0.92cm] (pc_spd) at (5.04,4.15) {\texttt{speed}\\4 包/ms};
+  \draw[->,thick,pblue!85!black] (pc_os.east) -- (1.82,4.15);
+  \draw[->,thick,pblue!85!black] (3.92,4.15) -- (pc_spd.west);
+
+  % 左下：下行接收端（接收队列 -> 路由转发至电脑千兆 LAN 口）
+  \node[rxbox,minimum width=1.65cm,minimum height=1.12cm] (pc_rx) at (1.12,1.35) {\textbf{路由转发}\\{\tiny 转往电脑千兆口}};
+  % 路由器接收队列槽位（D，向左交付）
+  \draw[draw=pteal!80!black,fill=pteal!5,rounded corners=2.5pt,line width=0.8pt] (2.82,0.90) rectangle (4.92,1.80);
+  \node[font=\tiny\bfseries,text=pteal!85!black] at (3.87,2.04) {接收队列（\texttt{rx\_queue}）};
+  \node[pktfill=pteal]  at (3.09,1.35) {};
+  \node[pktfill=pteal]  at (3.48,1.35) {};
+  \node[pktempty=pteal] at (3.87,1.35) {};
+  \node[pktempty=pteal] at (4.26,1.35) {};
+  \node[pktempty=pteal] at (4.65,1.35) {};
+  \draw[->,thick,pcrimson,dashed] (5.12,1.12) to[out=-85,in=0] (4.55,0.36) node[left,font=\tiny\bfseries,text=pcrimson] {超限 $\to$ 队尾丢包};
+  \draw[->,thick,pteal!85!black] (2.82,1.35) -- (pc_rx.east);
+
+  % ====== 右侧节点：运营商网关 / 交换机 ======
+  \draw[nodecard] (11.4,0) rectangle (17.4,6.4);
+  \fill[pnavy!12,rounded corners=4pt] (11.44,5.70) rectangle (17.36,6.36);
+  \node[font=\small\bfseries,text=pnavy] at (14.4,6.03) {运营商网关 / 交换机};
+
+  % 右上：上行接收端（接收队列 -> 路由转发）
+  \draw[draw=pblue!80!black,fill=pblue!5,rounded corners=2.5pt,line width=0.8pt] (12.48,3.70) rectangle (14.58,4.60);
+  \node[font=\tiny\bfseries,text=pblue!85!black] at (13.53,4.82) {接收队列（\texttt{rx\_queue}）};
+  \node[pktempty=pblue] at (12.75,4.15) {};
+  \node[pktempty=pblue] at (13.14,4.15) {};
+  \node[pktempty=pblue] at (13.53,4.15) {};
+  \node[pktfill=pblue]  at (13.92,4.15) {};
+  \node[pktfill=pblue]  at (14.31,4.15) {};
+  \draw[->,thick,pcrimson,dashed] (12.28,4.38) to[out=95,in=180] (12.82,5.30) node[right,font=\tiny\bfseries,text=pcrimson] {超限 $\to$ 队尾丢包};
+  \node[rxbox,minimum width=1.65cm,minimum height=1.12cm] (r_rx) at (16.28,4.15) {\textbf{路由转发}\\{\tiny 送往骨干网/服务器}};
+  \draw[->,thick,pblue!85!black] (14.58,4.15) -- (r_rx.west);
+
+  % 右下：下行发送端（路由转发 -> 发送队列 -> 速率闸门）
+  \node[rxbox,minimum width=1.22cm,minimum height=1.12cm] (r_fwd) at (16.52,1.35) {路由\\转发\\{\tiny 骨干网入}};
+  % 运营商发送队列槽位（D，向左出队）
+  \draw[draw=pteal!85!black,fill=pteal!6,rounded corners=2.5pt,line width=0.8pt] (13.48,0.90) rectangle (15.58,1.80);
+  \node[font=\tiny\bfseries,text=pteal!85!black] at (14.53,2.04) {发送队列（\texttt{queue = 400 包}）};
+  \node[pktfill=pteal]  at (13.75,1.35) {};
+  \node[pktfill=pteal]  at (14.14,1.35) {};
+  \node[pktfill=pteal]  at (14.53,1.35) {};
+  \node[pktempty=pteal] at (14.92,1.35) {};
+  \node[pktempty=pteal] at (15.31,1.35) {};
+  % 超限丢包箭头
+  \draw[->,thick,pcrimson,dashed] (15.78,1.12) to[out=-85,in=0] (15.20,0.36) node[left,font=\tiny\bfseries,text=pcrimson] {超限 $\to$ 队尾丢包};
+  % 速率闸门
+  \node[speedtag=pteal,minimum width=1.30cm,minimum height=0.92cm] (r_spd) at (12.36,1.35) {\texttt{speed}\\8 包/ms};
+  \draw[->,thick,pteal!85!black] (r_fwd.west) -- (15.58,1.35);
+  \draw[->,thick,pteal!85!black] (13.48,1.35) -- (r_spd.east);
+
+  % ====== 中间：双向全双工物理信道 ======
+  % 上行管道 (U: 左 -> 右，直接接入运营商接收队列)
+  \draw[->,line width=2.2pt,pblue!85!black] (pc_spd.east) -- (12.48,4.15);
+  \node[fill=white,draw=pblue!65,rounded corners=2.5pt,inner sep=3.5pt,font=\scriptsize\bfseries,text=pblue!90!black] at (8.70,4.92) {上行信道 (\texttt{dir = U})：\texttt{delay = 10 ms}};
+  % 飞行中的包
+  \node[pktfill=pblue] at (7.15,4.15) {};
+  \node[pktfill=pblue] at (7.88,4.15) {};
+  % 随机丢包 (-1)
+  \node[pktdrop] (drop_u) at (9.55,4.15) {\tiny\textcolor{pcrimson}{$\times$}};
+  \draw[->,thick,pcrimson,dashed] (drop_u.south) -- (9.55,3.40) node[below,font=\tiny\bfseries,text=pcrimson] {\texttt{delay = -1}（随机物理丢包）};
+
+  % 中线分隔标注
+  \draw[dotted,thick,pslate!55] (6.3,2.72) -- (11.1,2.72);
+  \node[fill=white,font=\tiny\bfseries,text=pslate,inner sep=2.5pt] at (8.70,2.72) {全双工物理链路（上下行完全独立）};
+
+  % 下行管道 (D: 右 -> 左，直接接入路由器接收队列)
+  \draw[->,line width=2.2pt,pteal!85!black] (r_spd.west) -- (4.92,1.35);
+  \node[fill=white,draw=pteal!65,rounded corners=2.5pt,inner sep=3.5pt,font=\scriptsize\bfseries,text=pteal!90!black] at (8.70,2.10) {下行信道 (\texttt{dir = D})：\texttt{delay = 8 ms}};
+  % 飞行中的包
+  \node[pktfill=pteal] at (10.25,1.35) {};
+  \node[pktfill=pteal] at (9.52,1.35) {};
+  % 随机丢包 (-1)
+  \node[pktdrop] (drop_d) at (7.85,1.35) {\tiny\textcolor{pcrimson}{$\times$}};
+  \draw[->,thick,pcrimson,dashed] (drop_d.south) -- (7.85,0.60) node[below,font=\tiny\bfseries,text=pcrimson] {\texttt{delay = -1}（随机物理丢包）};
+
+\end{tikzpicture}
+\end{document}

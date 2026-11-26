@@ -183,6 +183,8 @@ struct copa_v3_state {
     u64 last_rec_cwnd_q10;
     bool slow_start;
     u64 ss_confirm_since_us;
+    u32 ss_high_dq_acks;
+    u64 ss_high_dq_since_us;
     u64 dec_round_start_us;
     u64 dec_round_floor_q10;
 
@@ -229,6 +231,7 @@ struct copa_v3_state {
     u64  phase_start_us;
     u64  phase_deadline_us;
     u64  saved_cwnd_q10;
+    u64  saved_bw_bps;
     u64  phase_pacing_bps;
 
     /* PROBE_EMPTY state */
@@ -255,6 +258,9 @@ struct copa_v3_state {
     u64  base_shift_since_us;
     u64  passive_j_at_us;
     bool empty_is_aligned;
+    bool empty_is_handover;
+    u64  empty_probe_bw_bps;
+    u8   handover_fail_streak;
 
     /* Passive low-flight j/R0 learning (for app-limited / RPC workloads) */
     u64  low_win_start_us;
@@ -734,6 +740,8 @@ static inline void copa_v3_on_loss(struct copa_v3_state *st, u64 now_us, bool pe
         st->cwnd_q10 = (u64)COPA_V3_MIN_CWND_PKTS << 10;
         st->slow_start = true;
         st->ss_confirm_since_us = 0;
+        st->ss_high_dq_acks = 0;
+        st->ss_high_dq_since_us = 0;
         st->loaded_since_us = 0;
         st->peak_bdp_q10 = 0;
         copa_v3_reset_velocity(st);
@@ -813,7 +821,8 @@ static inline void copa_v3_observe_low(struct copa_v3_state *st,
 static inline void copa_v3_start_probe_empty(struct copa_v3_state *st,
                                              u64 now_us,
                                              u32 mss,
-                                             bool aligned)
+                                             bool aligned,
+                                             bool handover)
 {
     u64 srtt = max_t(u64, st->srtt_us, 10000ULL);
     u64 base = st->base_rtt_us ? st->base_rtt_us : srtt;
@@ -822,12 +831,14 @@ static inline void copa_v3_start_probe_empty(struct copa_v3_state *st,
     u64 ref_bw = st->bw_ewma_bps > 0 ? min_t(u64, st->bw_ewma_bps, (cwnd_rate * 3ULL) / 2ULL)
                                      : cwnd_rate;
     u64 min_rate = div64_u64((u64)COPA_V3_MIN_CWND_PKTS * (u64)mss * 1000000ULL, srtt);
-    u64 dur = clamp_t(u64, 6ULL * srtt, 180000ULL, 650000ULL);
+    u64 max_dur = handover ? clamp_t(u64, 4ULL * srtt, 650000ULL, 2000000ULL) : 650000ULL;
+    u64 dur = clamp_t(u64, 6ULL * srtt, 180000ULL, max_dur);
 
     st->phase = COPA_V3_PHASE_PROBE_EMPTY;
     st->phase_start_us = now_us;
     st->phase_deadline_us = now_us + dur;
     st->saved_cwnd_q10 = st->cwnd_q10;
+    st->saved_bw_bps = st->bw_ewma_bps;
     st->phase_pacing_bps = max_t(u64, (ref_bw * 70ULL) / 100ULL, min_rate);
 
     st->empty_min_rtt_us = 0;
@@ -848,21 +859,35 @@ static inline void copa_v3_start_probe_empty(struct copa_v3_state *st,
     st->empty_diff_sum_us = 0;
     st->empty_diff_cnt = 0;
     st->empty_is_aligned = aligned;
+    st->empty_is_handover = handover;
     st->cycle_dirty = true;
 }
 
 static inline void copa_v3_finish_probe_empty(struct copa_v3_state *st, u64 now_us)
 {
     u64 base = st->base_rtt_us;
+    u64 win_min_us = copa_v3_mm_get(&st->win_rtt_min);
     u64 shift_thresh = max_t(u64, 5000ULL, (base * 15ULL) / 100ULL);
+    u64 empty_pkt_us = (st->bw_ewma_bps > 0 && st->last_mss > 0)
+                           ? div64_u64((u64)st->last_mss * 1000000ULL, st->bw_ewma_bps)
+                           : 0ULL;
+    u64 rose_thresh = max_t(u64, shift_thresh, 3ULL * empty_pkt_us);
     bool flat_rose = (st->empty_flat_rounds >= 2U) &&
-                     (st->empty_min_rtt_us > base + shift_thresh);
+                     (st->empty_min_rtt_us > base + rose_thresh);
     bool stuck_rose = (st->empty_no_drop_rounds >= 2U) &&
                       (st->saved_cwnd_q10 <= (6ULL << 10)) &&
-                      (st->empty_min_rtt_us > base + max_t(u64, 15000ULL, base / 4ULL));
-    bool base_rose = flat_rose || stuck_rose;
+                      (st->empty_min_rtt_us >
+                       base + max_t(u64, max_t(u64, 15000ULL, base / 4ULL),
+                                    3ULL * empty_pkt_us));
+    bool win_expired_rose = st->empty_is_handover &&
+                            (win_min_us > base + rose_thresh) &&
+                            (st->empty_min_rtt_us > base + rose_thresh);
+    bool base_rose = flat_rose || stuck_rose || win_expired_rose;
+    u64 lifted_base = (win_expired_rose && !flat_rose && !stuck_rose)
+                          ? min_t(u64, win_min_us, st->empty_min_rtt_us)
+                          : st->empty_min_rtt_us;
     u64 new_base = base_rose
-                       ? st->empty_min_rtt_us
+                       ? lifted_base
                        : ((st->empty_min_rtt_us > 0 && st->empty_min_rtt_us < base)
                               ? st->empty_min_rtt_us
                               : base);
@@ -874,6 +899,7 @@ static inline void copa_v3_finish_probe_empty(struct copa_v3_state *st, u64 now_
         st->competitive = false;
         st->last_nearly_empty_us = now_us;
         st->base_shift_since_us = 0;
+        st->handover_fail_streak = 0;
         st->k_us = 0;
         st->has_k = false;
         st->dq_target_us = 0;
@@ -884,20 +910,42 @@ static inline void copa_v3_finish_probe_empty(struct copa_v3_state *st, u64 now_
         st->base_rtt_us = new_base;
     }
 
+    if (!base_rose && st->empty_is_handover) {
+        if (st->handover_fail_streak < 4U)
+            st->handover_fail_streak++;
+    }
+
     if (!copa_v3_fixed_j(&st->cfg) && st->empty_stand_cnt >= 2U) {
         u64 old_j = st->jitter_us;
         u64 mean_stand = div64_u64(st->empty_stand_sum_us, (u64)st->empty_stand_cnt);
-        u64 measured_j = (mean_stand > new_base) ? (mean_stand - new_base) : 0ULL;
+        u64 pace_gap_us = (st->phase_pacing_bps > 0 && st->last_mss > 0)
+                              ? min_t(u64,
+                                      div64_u64((u64)st->last_mss * 1000000ULL,
+                                                st->phase_pacing_bps),
+                                      40000ULL)
+                              : 0ULL;
+        u64 empty_floor_excess = (st->empty_min_rtt_us > new_base)
+                                     ? (st->empty_min_rtt_us - new_base)
+                                     : 0ULL;
+        u64 delack_bias_us = min_t(u64, pace_gap_us, empty_floor_excess);
+        u64 raw_j = (mean_stand > new_base) ? (mean_stand - new_base) : 0ULL;
+        u64 measured_j = (raw_j > delack_bias_us) ? (raw_j - delack_bias_us) : 0ULL;
         measured_j = min_t(u64, measured_j, COPA_V3_MAX_JITTER_US);
 
         if (!st->has_jitter || !st->first_empty_done) {
             st->jitter_us = measured_j;
         } else if (st->empty_is_aligned) {
-            st->jitter_us = (st->jitter_us + measured_j) / 2ULL;
+            if (measured_j <= 500ULL && st->jitter_us >= 1500ULL)
+                st->jitter_us = measured_j;
+            else if (measured_j * 2ULL < st->jitter_us)
+                st->jitter_us = (st->jitter_us + 3ULL * measured_j) / 4ULL;
+            else
+                st->jitter_us = (st->jitter_us + measured_j) / 2ULL;
         } else {
             /* Emergency handover / j-jump probe: track step change promptly */
             st->jitter_us = (st->jitter_us + 3ULL * measured_j) / 4ULL;
         }
+        st->empty_probe_bw_bps = st->bw_ewma_bps;
         st->has_jitter = true;
         st->low_j_streak = 0;
         st->low_j_sum_us = 0;
@@ -931,8 +979,21 @@ static inline void copa_v3_finish_probe_empty(struct copa_v3_state *st, u64 now_
         st->empty_var_us2 = st->empty_var_us2 ? (st->empty_var_us2 + var_us2) / 2ULL : var_us2;
     }
 
-    /* Restore cwnd smoothly so throughput rebounds in 1 RTT; reset TCPCOOP timer */
-    st->cwnd_q10 = max_t(u64, st->saved_cwnd_q10, (u64)COPA_V3_MIN_CWND_PKTS << 10);
+    /* Restore cwnd smoothly (capped near pre-drain BDP so slow-start overshoot isn't replayed) */
+    {
+        u64 restore_q10 = st->saved_cwnd_q10;
+        u64 ref_bw = max_t(u64, st->saved_bw_bps, st->bw_ewma_bps);
+        if (ref_bw > 0 && st->last_mss > 0 && st->base_rtt_us > 0) {
+            u64 target_rtt = st->base_rtt_us +
+                             max_t(u64, st->dq_target_us, st->jitter_us + 2000ULL);
+            u64 bdp_bytes = div64_u64(ref_bw * target_rtt, 1000000ULL);
+            u64 bdp_q10 = div64_u64(bdp_bytes << 10, (u64)st->last_mss);
+            u64 cap_q10 = (bdp_q10 * 105ULL) / 100ULL + (2ULL << 10);
+            if (cap_q10 < restore_q10)
+                restore_q10 = cap_q10;
+        }
+        st->cwnd_q10 = max_t(u64, restore_q10, (u64)COPA_V3_MIN_CWND_PKTS << 10);
+    }
     st->phase = COPA_V3_PHASE_CRUISE;
     st->phase_pacing_bps = 0;
     st->last_nearly_empty_us = now_us;
@@ -1013,6 +1074,19 @@ static inline void copa_v3_outer_update(struct copa_v3_state *st, u64 now_us, u3
         u64 bdp_bytes = div64_u64(st->bw_ewma_bps * base_rtt, 1000000ULL);
         bdp_pkts = div64_u64(bdp_bytes, (u64)mss);
         pkt_us = div64_u64((u64)mss * 1000000ULL, st->bw_ewma_bps);
+    }
+
+    if (st->mu_hat_bps > 0 && st->cycle_rate_cnt > 0) {
+        u64 cyc_lambda_bps = div64_u64(st->cycle_rate_sum_bps, (u64)st->cycle_rate_cnt);
+        if (cyc_lambda_bps * 100ULL > st->mu_hat_bps * 150ULL) {
+            st->mu_ring[0] = cyc_lambda_bps;
+            st->mu_cnt = 1U;
+            st->mu_head = 1U;
+            st->mu_hat_bps = cyc_lambda_bps;
+        } else if (st->cfg.variant == COPA_V3_HYBRID &&
+                   cyc_lambda_bps * 100ULL > st->mu_hat_bps * 120ULL) {
+            copa_v3_record_mu_sample(st, cyc_lambda_bps);
+        }
     }
 
     if (st->cfg.variant == COPA_V3_PROBE_BW) {
@@ -1308,6 +1382,8 @@ static inline u32 copa_v3_on_ack(struct copa_v3_state *st,
             if (decayed == 0 || st->cwnd_q10 < (decayed * 3ULL) / 4ULL) {
                 st->slow_start = true;
                 st->ss_confirm_since_us = 0;
+                st->ss_high_dq_acks = 0;
+                st->ss_high_dq_since_us = 0;
             }
             copa_v3_reset_velocity(st);
         }
@@ -1569,24 +1645,32 @@ static inline u32 copa_v3_on_ack(struct copa_v3_state *st,
     /* Verify base-RTT handover jumps (and Hybrid j-jumps) promptly before TCPCOOP locks in! */
     if (!low_flight && !st->slow_start && st->base_rtt_us > 0) {
         u64 shift_thresh = max_t(u64, 5000ULL, (st->base_rtt_us * 15ULL) / 100ULL);
+        u64 ho_pkt_us = (st->bw_ewma_bps > 0 && mss > 0)
+                            ? div64_u64((u64)mss * 1000000ULL, st->bw_ewma_bps)
+                            : 0ULL;
+        u64 ho_thresh = max_t(u64, max_t(u64, shift_thresh, 10000ULL), 3ULL * ho_pkt_us);
         bool at_min_cwnd = st->cwnd_q10 <= (((u64)COPA_V3_MIN_CWND_PKTS + 1ULL) << 10);
-        bool floor_shifted = (recent_min_us > st->base_rtt_us + max_t(u64, shift_thresh, 10000ULL)) ||
-                             (at_min_cwnd && standing_us > st->base_rtt_us + st->jitter_us + shift_thresh);
+        bool floor_shifted = (recent_min_us > st->base_rtt_us + ho_thresh) ||
+                             (at_min_cwnd && 4ULL * ho_pkt_us < st->base_rtt_us &&
+                              standing_us > st->base_rtt_us + st->jitter_us + ho_thresh);
 
         if (floor_shifted) {
+            u64 ho_gap = 4000000ULL << min_t(u8, st->handover_fail_streak, 3U);
             if (st->base_shift_since_us == 0)
                 st->base_shift_since_us = now_us;
             if (now_us >= st->base_shift_since_us + 2ULL * srtt_eff &&
                 (st->last_handover_probe_us == 0 ||
-                 now_us >= st->last_handover_probe_us + 4000000ULL)) {
+                 now_us >= st->last_handover_probe_us + ho_gap)) {
                 st->last_handover_probe_us = now_us;
                 st->base_shift_since_us = 0;
                 st->competitive = false;
-                copa_v3_start_probe_empty(st, now_us, mss, false);
+                copa_v3_start_probe_empty(st, now_us, mss, false, true);
                 return (u32)(st->cwnd_q10 >> 10);
             }
         } else {
             st->base_shift_since_us = 0;
+            if (recent_min_us <= st->base_rtt_us + shift_thresh)
+                st->handover_fail_streak = 0;
         }
 
         /* Hybrid: if cwnd shrank >60% into low-window territory yet round-mean dq stays
@@ -1614,7 +1698,7 @@ static inline u32 copa_v3_on_ack(struct copa_v3_state *st,
                             st->j_jump_rounds = 0;
                             st->j_jump_round_start_us = 0;
                             st->competitive = false;
-                            copa_v3_start_probe_empty(st, now_us, mss, false);
+                            copa_v3_start_probe_empty(st, now_us, mss, false, false);
                             return (u32)(st->cwnd_q10 >> 10);
                         }
                     } else {
@@ -1655,10 +1739,20 @@ static inline u32 copa_v3_on_ack(struct copa_v3_state *st,
             if (now_us >= st->loaded_since_us + max_t(u64, 3ULL * srtt_us, 200000ULL)) {
                 bool severe_backlog = dq_us > max_t(u64, st->base_rtt_us * 2ULL, 50000ULL);
                 if (!copa_v3_fixed_j(&st->cfg) && !st->first_empty_done && !severe_backlog) {
-                    copa_v3_start_probe_empty(st, now_us, mss, false);
+                    copa_v3_start_probe_empty(st, now_us, mss, false, false);
                     return (u32)(st->cwnd_q10 >> 10);
                 }
                 if (st->first_empty_done && !severe_backlog) {
+                    if (!copa_v3_fixed_j(&st->cfg) && st->jitter_us >= 1000ULL &&
+                        st->empty_probe_bw_bps > 0 &&
+                        st->bw_ewma_bps > 4ULL * st->empty_probe_bw_bps &&
+                        (st->last_handover_probe_us == 0 ||
+                         now_us >= st->last_handover_probe_us + 4000000ULL)) {
+                        st->empty_probe_bw_bps = st->bw_ewma_bps;
+                        st->last_handover_probe_us = now_us;
+                        copa_v3_start_probe_empty(st, now_us, mss, false, false);
+                        return (u32)(st->cwnd_q10 >> 10);
+                    }
                     u64 slot = div64_u64(now_us, COPA_V3_EMPTY_PERIOD_US);
                     u64 phase_us = now_us - slot * COPA_V3_EMPTY_PERIOD_US;
                     bool fresh_slot = (!st->has_empty_slot || st->last_empty_slot != slot);
@@ -1674,7 +1768,7 @@ static inline u32 copa_v3_on_ack(struct copa_v3_state *st,
                         st->last_empty_slot = slot;
                         if (st->board && st->board->slot_req[slot & 3U] < slot + 1ULL)
                             st->board->slot_req[slot & 3U] = slot + 1ULL;
-                        copa_v3_start_probe_empty(st, now_us, mss, true);
+                        copa_v3_start_probe_empty(st, now_us, mss, true, false);
                         return (u32)(st->cwnd_q10 >> 10);
                     }
                 }
@@ -1928,6 +2022,8 @@ static inline u32 copa_v3_on_ack(struct copa_v3_state *st,
 
     if (increase) {
         st->ss_confirm_since_us = 0;
+        st->ss_high_dq_acks = 0;
+        st->ss_high_dq_since_us = 0;
         st->dec_round_start_us = 0;
         if (st->slow_start) {
             st->cwnd_q10 += (u64)acked_pkts << 10;
@@ -1941,12 +2037,23 @@ static inline u32 copa_v3_on_ack(struct copa_v3_state *st,
             u64 jguard = max_t(u64, st->jitter_us + 4000ULL,
                                min_t(u64, st->base_rtt_us / 4ULL, 10000ULL));
             if (dq_us < jguard) {
+                st->ss_high_dq_acks = 0;
+                st->ss_high_dq_since_us = 0;
                 if (st->ss_confirm_since_us == 0)
                     st->ss_confirm_since_us = now_us;
                 if (now_us < st->ss_confirm_since_us + max_t(u64, srtt_us, 20000ULL))
                     return (u32)(st->cwnd_q10 >> 10);
+            } else {
+                if (st->ss_high_dq_since_us == 0)
+                    st->ss_high_dq_since_us = now_us;
+                st->ss_high_dq_acks++;
+                if (st->ss_high_dq_acks < 2U ||
+                    now_us < st->ss_high_dq_since_us + min_t(u64, srtt_us / 4ULL, 25000ULL))
+                    return (u32)(st->cwnd_q10 >> 10);
             }
             st->ss_confirm_since_us = 0;
+            st->ss_high_dq_acks = 0;
+            st->ss_high_dq_since_us = 0;
         }
         st->slow_start = false;
         {

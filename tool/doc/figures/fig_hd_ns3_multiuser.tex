@@ -1,0 +1,122 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pslate}{RGB}{88,98,110}
+\definecolor{bglight}{RGB}{248,250,252}
+
+\tikzset{
+  >={Stealth[length=6pt,width=4pt]},
+  hostcard/.style={draw=pnavy!75,fill=bglight,rounded corners=5pt,line width=0.9pt},
+  inbox/.style={draw=pslate!65,fill=white,rounded corners=3pt,line width=0.7pt,align=center,font=\scriptsize,inner sep=4pt},
+  gatebox/.style={draw=#1!85!black,fill=#1!10,rounded corners=3.5pt,line width=0.85pt,align=center,font=\scriptsize,inner sep=4pt},
+  csvpill/.style={draw=pamber!85!black,fill=pamber!14,rounded corners=3.5pt,line width=0.8pt,align=center,font=\scriptsize,text=pamber!90!black,inner sep=4pt},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % 顶部总标题
+  \node[font=\normalsize\bfseries,text=pnavy] at (10.1, 8.50) {ns-3 半双工无线多人共享接入与两跳级联重放架构（\texttt{*.hd.csv} + \texttt{*.fd.csv}）};
+
+  % ====== 1. 左侧大框：Hop 1 半双工无线接入跳 ======
+  \draw[draw=pteal!75,fill=pteal!3,rounded corners=5pt,line width=0.95pt] (0.0, 1.15) rectangle (12.6, 7.95);
+  \fill[pteal!14,rounded corners=4pt] (0.05, 7.37) rectangle (12.55, 7.90);
+  \node[font=\footnotesize\bfseries,text=pteal!90!black] at (6.30, 7.63) {Hop 1：半双工无线接入跳（由 \texttt{*.hd.csv} 驱动，按 \texttt{tech} 自动分派）};
+
+  % ---- 上半分支：Wi-Fi 物理级重放 ----
+  \draw[draw=pblue!55,fill=white,rounded corners=4pt,line width=0.75pt] (0.25, 4.40) rectangle (12.35, 7.20);
+  \node[anchor=west,font=\scriptsize\bfseries,text=pblue!90!black] at (0.42, 6.95) {路径 A：Wi-Fi 物理级重放（\texttt{WIFI4/5/6/7}，原生 802.11 半双工 MAC/PHY）};
+
+  \node[gatebox=pblue,text width=3.35cm,minimum height=0.85cm] (sta0) at (2.15, 6.18) {
+    \textbf{被测终端 \texttt{STA\_0}}\\
+    {\tiny 独立 \texttt{sta\_queue\_pkts} $\cdot$ 拥塞控制}
+  };
+  \node[gatebox=pamber,text width=3.35cm,minimum height=0.92cm] (stabg) at (2.15, 5.05) {
+    \textbf{$K$ 个同 AP 背景 \texttt{STA\_1..K}}\\
+    {\tiny \texttt{ELASTIC} TCP / \texttt{BURSTY} / 慢节点}
+  };
+
+  \node[gatebox=pslate,text width=3.10cm,minimum height=0.52cm] (obss) at (6.15, 4.82) {
+    \textbf{同信道邻区 OBSS AP}\\
+    {\tiny 物理 CCA 退避干扰}
+  };
+
+  \node[gatebox=pteal,text width=3.45cm,minimum height=2.05cm] (ap) at (10.30, 5.68) {
+    \textbf{路由器 AP}\\
+    {\tiny 信道/频宽动态切换 (\texttt{freq/bw})}\\
+    {\tiny \texttt{ap\_qdisc}: \texttt{FIFO} 共享 / \texttt{FQ} 隔离}\\
+    {\tiny 安全缩容 $\cdot$ \texttt{ROAM\_HOLD} $\cdot$ \texttt{FLUSH}}
+  };
+
+  % 空口双向箭头与标注
+  \draw[<->,line width=1.4pt,pteal!90!black] (sta0.east) -- ([yshift=4.5mm]ap.west);
+  \draw[<->,line width=1.2pt,pamber!90!black,dashed] (stabg.east) -- ([yshift=-4.5mm]ap.west);
+  \draw[->,thin,pslate,dotted] (obss.north) -- (6.15, 5.45);
+  \node[font=\tiny\bfseries,text=pteal!90!black,fill=white,inner sep=1.2pt] at (6.15, 6.45) {802.11 CSMA/CA $\cdot$ A-MPDU};
+  \node[font=\tiny,text=pslate,fill=white,inner sep=1.2pt,align=center] at (6.15, 5.72) {\texttt{DynamicRss} $\cdot$ \texttt{ThompsonSampling}\\时间守恒 \texttt{busy\_load} 争用};
+
+  % ---- 下半分支：4G/5G 蜂窝共享空口 ----
+  \draw[draw=pnavy!55,fill=white,rounded corners=4pt,line width=0.75pt] (0.25, 1.35) rectangle (12.35, 4.20);
+  \node[anchor=west,font=\scriptsize\bfseries,text=pnavy] at (0.42, 3.95) {路径 B：4G/5G 蜂窝共享空口（\texttt{LTE\_TDD / NR\_TDD / LTE\_FDD}，\texttt{CellularAirGate}）};
+
+  \node[gatebox=pblue,text width=3.35cm,minimum height=0.88cm] (ue0) at (2.15, 3.20) {
+    \textbf{被测 \texttt{UE\_0} 独立 RLC 队列}\\
+    {\tiny 独立 \texttt{ap/sta\_queue\_pkts} 上下限}
+  };
+  \node[gatebox=pamber,text width=3.35cm,minimum height=0.88cm] (uebg) at (2.15, 2.02) {
+    \textbf{$K$ 个虚拟背景 \texttt{UE\_1..K} 队列}\\
+    {\tiny \texttt{ELASTIC} / \texttt{BURSTY} / 非弹性占空}
+  };
+
+  \node[gatebox=pteal,text width=6.55cm,minimum height=2.05cm] (cellgate) at (8.75, 2.61) {
+    \textbf{\texttt{CellularAirGate}（集中调度共享空口引擎）}\\
+    {\tiny $\bullet$ 每 1\,ms TTI 按 \textbf{比例公平（PF）} 分配 PRB 瞬时速率 $C_{\mathrm{UE0}}(t)$}\\
+    {\tiny $\bullet$ \textbf{TDD 时隙门控}（\texttt{tdd\_ul\_ratio} 交替开关，复现 ACK 压缩）}\\
+    {\tiny $\bullet$ 4--8\,ms HARQ 重传微抖动 + \texttt{SOFT\_HO\_HOLD} / \texttt{HARD\_HO\_FLUSH}}
+  };
+
+  \draw[<->,line width=1.3pt,pblue!85!black] (ue0.east) -- ([yshift=4.2mm]cellgate.west);
+  \draw[<->,line width=1.1pt,pamber!90!black,dashed] (uebg.east) -- ([yshift=-4.2mm]cellgate.west);
+
+  % ====== 2. 右侧大框：Hop 2..n 全双工有线回程跳 ======
+  \draw[hostcard] (13.45, 1.15) rectangle (20.20, 7.95);
+  \fill[pnavy!12,rounded corners=4pt] (13.50, 7.37) rectangle (20.15, 7.90);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (16.82, 7.63) {Hop 2..n：全双工回程（\texttt{*.fd.csv}）};
+
+  \node[gatebox=pnavy,text width=5.65cm,minimum height=2.15cm] (fdgate) at (16.82, 5.68) {
+    \textbf{PointToPoint (10G/0ms)}\\
+    \textbf{+ 双向独立 \texttt{LinesLinkGate}}\\
+    {\tiny 独立 U/D 配额 \texttt{speed} $\cdot$ 动态 \texttt{queue\_capability}}\\
+    {\tiny 同 ms 多批次 \texttt{delay\_ms} $\cdot$ \texttt{-1} 物理丢包}\\
+    {\tiny 支持多跳级联（家宽 / 跨国 WAN / 卫星）}
+  };
+
+  \node[inbox,text width=5.65cm,minimum height=2.25cm] (srv) at (16.82, 2.61) {
+    \textbf{Server 端主机与统一评测体系}\\
+    {\tiny 原生协议栈：\texttt{CUBIC / BBR / Copa / Vegas}}\\
+    {\tiny 统一指标：\texttt{Goodput} $\cdot$ \texttt{Norm Power} $\cdot$ \texttt{e2e\_qdelay}}\\
+    {\tiny 重传/RTO $\cdot$ \texttt{RCT} $\cdot$ \texttt{FCT Slowdown}（含分跳明细）}
+  };
+
+  % 连接 Hop 1 与 Hop 2..n，及 Hop 2..n 到 Server
+  \draw[<->,line width=1.7pt,pnavy] (ap.east) -- (fdgate.west);
+  \draw[<->,line width=1.5pt,pnavy] (cellgate.east) -- ++(0.95, 0) |- ([yshift=-6mm]fdgate.west);
+  \draw[<->,line width=1.7pt,pnavy] (fdgate.south) -- (srv.north);
+
+  % ====== 3. 底部后缀自动分派横条 ======
+  \node[csvpill,text width=19.8cm] (dispatch) at (10.10, 0.45) {
+    \textbf{\texttt{bench-for-ccas} 后缀自动装配}：\texttt{--hopTraces=room\_walk.hd.csv,home\_100m\_fiber.fd.csv}（按后缀直连 \textbf{半双工无线 $\times$ 全双工有线 $M \times N$ 联合仿真}）
+  };
+
+\end{tikzpicture}
+\end{document}

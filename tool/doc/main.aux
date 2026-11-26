@@ -1,0 +1,173 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand*\HyPL@Entry[1]{}
+\citation{newreno2012}
+\citation{cubic2008}
+\citation{vegas1995}
+\citation{bbr2016}
+\citation{mahimahi2015}
+\citation{pantheon2018}
+\citation{sprout2013}
+\citation{lumos5g2020,xcal2021}
+\citation{gettys2012bufferbloat}
+\HyPL@Entry{0<</S/D>>}
+\@writefile{toc}{\contentsline {section}{\numberline {I}引言}{1}{section.1}\protected@file@percent }
+\newlabel{sec:intro}{{I}{1}{引言}{section.1}{}}
+\citation{mahimahi2015}
+\citation{pantheon2018}
+\citation{sprout2013}
+\citation{ns3_2010}
+\citation{mahimahi2015}
+\citation{pantheon2018}
+\citation{sprout2013}
+\citation{lumos5g2020,xcal2021}
+\citation{ns3_2010}
+\citation{ieee80211ax}
+\citation{vegas1995}
+\citation{paxson1998clock,moon1999clock}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces 现有同类单跳采集工具与新工具 \textsc  {DecoupleTrace}{} 的架构对比。\textsc  {DecoupleTrace}{} 将无线空口与全双工有线回程彻底解耦，以 $O(M+N)$ 采集开销实现 $M\times N$ 物理级联合仿真，并逐一消除上下行对称假设、单包波动缺失与无线自干扰问题。}}{2}{figure.1}\protected@file@percent }
+\newlabel{fig:paradigm}{{1}{2}{现有同类单跳采集工具与新工具 \sys {} 的架构对比。\sys {} 将无线空口与全双工有线回程彻底解耦，以 $O(M+N)$ 采集开销实现 $M\times N$ 物理级联合仿真，并逐一消除上下行对称假设、单包波动缺失与无线自干扰问题。}{figure.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {II}现有同类采集工具的局限与问题分析}{2}{section.2}\protected@file@percent }
+\newlabel{sec:motivation}{{II}{2}{现有同类采集工具的局限与问题分析}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-A}}现有同类采集工具的五类典型局限}{2}{subsection.2.1}\protected@file@percent }
+\newlabel{subsec:existing_gaps}{{\mbox  {II-A}}{2}{现有同类采集工具的五类典型局限}{subsection.2.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-B}}无线半双工自干扰与非饱和态失真机理}{2}{subsection.2.2}\protected@file@percent }
+\newlabel{subsec:half_duplex}{{\mbox  {II-B}}{2}{无线半双工自干扰与非饱和态失真机理}{subsection.2.2}{}}
+\newlabel{eq:self_interference}{{1}{2}{无线半双工自干扰与非饱和态失真机理}{equation.1}{}}
+\newlabel{eq:wireless_state}{{2}{2}{无线半双工自干扰与非饱和态失真机理}{equation.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces 现有同类网络轨迹采集/仿真工具的缺陷对比与新工具 \textsc  {DecoupleTrace}{} 的解决映射}}{3}{table.1}\protected@file@percent }
+\newlabel{tab:tool_comparison}{{I}{3}{现有同类网络轨迹采集/仿真工具的缺陷对比与新工具 \sys {} 的解决映射}{table.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-C}}有线单向测量中的信号混叠与丢包归因}{3}{subsection.2.3}\protected@file@percent }
+\newlabel{subsec:wired_confounding}{{\mbox  {II-C}}{3}{有线单向测量中的信号混叠与丢包归因}{subsection.2.3}{}}
+\newlabel{eq:raw_owd_model}{{3}{3}{有线单向测量中的信号混叠与丢包归因}{equation.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-D}}新工具 \textsc  {DecoupleTrace}{} 的针对性解决思路}{3}{subsection.2.4}\protected@file@percent }
+\newlabel{subsec:how_we_solve}{{\mbox  {II-D}}{3}{新工具 \sys {} 的针对性解决思路}{subsection.2.4}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {III}解耦两跳架构与双轨轨迹规范}{3}{section.3}\protected@file@percent }
+\newlabel{sec:arch}{{III}{3}{解耦两跳架构与双轨轨迹规范}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-A}}系统总体架构}{3}{subsection.3.1}\protected@file@percent }
+\newlabel{subsec:sys_arch}{{\mbox  {III-A}}{3}{系统总体架构}{subsection.3.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-B}}第一跳纯无线移动轨迹规范（14 列）}{3}{subsection.3.2}\protected@file@percent }
+\newlabel{subsec:wireless_format}{{\mbox  {III-B}}{3}{第一跳纯无线移动轨迹规范（14 列）}{subsection.3.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-C}}第二跳全双工有线逐槽位轨迹规范（8 列）}{3}{subsection.3.3}\protected@file@percent }
+\newlabel{subsec:wired_format}{{\mbox  {III-C}}{3}{第二跳全双工有线逐槽位轨迹规范（8 列）}{subsection.3.3}{}}
+\citation{fips180_4}
+\citation{rfc2104}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces \textsc  {DecoupleTrace}{} 端到端系统架构图。左侧客户端按需以无线零干扰或有线全双工模式采集，经中部鉴权与双模态合成服务端自动生成标准化双轨 CSV，右侧 ns-3 引擎实现 $M\times N$ 两跳自由组合仿真。}}{4}{figure.2}\protected@file@percent }
+\newlabel{fig:architecture}{{2}{4}{\sys {} 端到端系统架构图。左侧客户端按需以无线零干扰或有线全双工模式采集，经中部鉴权与双模态合成服务端自动生成标准化双轨 CSV，右侧 ns-3 引擎实现 $M\times N$ 两跳自由组合仿真。}{figure.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {II}{\ignorespaces 第一跳纯无线移动轨迹（\texttt  {datasets/wireless/}）14 列格式规范}}{4}{table.2}\protected@file@percent }
+\newlabel{tab:wireless_schema}{{II}{4}{第一跳纯无线移动轨迹（\texttt {datasets/wireless/}）14 列格式规范}{table.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {III}{\ignorespaces 第二跳全双工有线逐槽位轨迹（\texttt  {datasets/wired/}）8 列格式规范}}{4}{table.3}\protected@file@percent }
+\newlabel{tab:wired_schema}{{III}{4}{第二跳全双工有线逐槽位轨迹（\texttt {datasets/wired/}）8 列格式规范}{table.3}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {IV}高精度探测引擎与轨迹合成算法}{4}{section.4}\protected@file@percent }
+\newlabel{sec:algo}{{IV}{4}{高精度探测引擎与轨迹合成算法}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}安全控制面与紧凑二进制测量协议}{4}{subsection.4.1}\protected@file@percent }
+\newlabel{subsec:proto}{{\mbox  {IV-A}}{4}{安全控制面与紧凑二进制测量协议}{subsection.4.1}{}}
+\newlabel{eq:hmac}{{4}{4}{安全控制面与紧凑二进制测量协议}{equation.4}{}}
+\newlabel{eq:rtt_echo}{{5}{4}{安全控制面与紧凑二进制测量协议}{equation.5}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces \textsc  {DecoupleTrace}{} 双模态 2000\,ms 探测周期时序图。(a) 有线模式交替执行 1850\,ms 饱和探测与 150\,ms 微排空以标定无排队基准时延；(b) 无线模式以 20\,ms 心跳与上下行错峰 1000\,ms 的 25\,ms Micro-Chirp 实现零自干扰空口探测。}}{5}{figure.3}\protected@file@percent }
+\newlabel{fig:probing_timeline}{{3}{5}{\sys {} 双模态 2000\,ms 探测周期时序图。(a) 有线模式交替执行 1850\,ms 饱和探测与 150\,ms 微排空以标定无排队基准时延；(b) 无线模式以 20\,ms 心跳与上下行错峰 1000\,ms 的 25\,ms Micro-Chirp 实现零自干扰空口探测。}{figure.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-B}}双模态脉冲探测时序与流量开销分析}{5}{subsection.4.2}\protected@file@percent }
+\newlabel{subsec:probing}{{\mbox  {IV-B}}{5}{双模态脉冲探测时序与流量开销分析}{subsection.4.2}{}}
+\newlabel{eq:pacing_gap}{{6}{5}{双模态脉冲探测时序与流量开销分析}{equation.6}{}}
+\newlabel{eq:wireless_overhead}{{7}{5}{双模态脉冲探测时序与流量开销分析}{equation.7}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-C}}全双工有线逐槽位轨迹合成算法}{5}{subsection.4.3}\protected@file@percent }
+\newlabel{subsec:wired_synth}{{\mbox  {IV-C}}{5}{全双工有线逐槽位轨迹合成算法}{subsection.4.3}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-C}1}步骤 1：下包络线性时钟漂移消除}{5}{subsubsection.4.3.1}\protected@file@percent }
+\newlabel{eq:base_owd}{{8}{5}{步骤 1：下包络线性时钟漂移消除}{equation.8}{}}
+\newlabel{eq:clock_skew}{{9}{5}{步骤 1：下包络线性时钟漂移消除}{equation.9}{}}
+\newlabel{eq:calibrated_owd}{{10}{5}{步骤 1：下包络线性时钟漂移消除}{equation.10}{}}
+\newlabel{prop:clock}{{1}{5}{线性漂移消除的无偏性与非负保界性}{proposition.1}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-C}2}步骤 2：周期动态缓冲区容量反演}{5}{subsubsection.4.3.2}\protected@file@percent }
+\newlabel{eq:queue_inv}{{11}{5}{步骤 2：周期动态缓冲区容量反演}{equation.11}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-C}3}步骤 3：滑窗驻留排队剥离与同毫秒多批次量化}{5}{subsubsection.4.3.3}\protected@file@percent }
+\newlabel{eq:standing_strip}{{12}{5}{步骤 3：滑窗驻留排队剥离与同毫秒多批次量化}{equation.12}{}}
+\newlabel{eq:eff_delay}{{13}{5}{步骤 3：滑窗驻留排队剥离与同毫秒多批次量化}{equation.13}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-C}4}步骤 4：非拥塞丢包槽位与拥塞溢出分离}{5}{subsubsection.4.3.4}\protected@file@percent }
+\newlabel{eq:nc_loss_rule}{{14}{5}{步骤 4：非拥塞丢包槽位与拥塞溢出分离}{equation.14}{}}
+\@writefile{loa}{\contentsline {algorithm}{\numberline {1}{\ignorespaces 全双工有线逐槽位轨迹合成算法（单向核心）}}{6}{algorithm.1}\protected@file@percent }
+\newlabel{alg:wired_synth}{{1}{6}{步骤 5：显式静默插值与空值延续压缩}{algorithm.1}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-C}5}步骤 5：显式静默插值与空值延续压缩}{6}{subsubsection.4.3.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-D}}无线移动轨迹合成与异构队列/漫游建模}{6}{subsection.4.4}\protected@file@percent }
+\newlabel{subsec:wireless_synth}{{\mbox  {IV-D}}{6}{无线移动轨迹合成与异构队列/漫游建模}{subsection.4.4}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-D}1}同信道 OBSS 干扰叠加与有效 SINR 建模}{6}{subsubsection.4.4.1}\protected@file@percent }
+\newlabel{eq:obss_noise}{{15}{6}{同信道 OBSS 干扰叠加与有效 SINR 建模}{equation.15}{}}
+\newlabel{eq:eff_sinr}{{16}{6}{同信道 OBSS 干扰叠加与有效 SINR 建模}{equation.16}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-D}2}多源融合空口忙占率估计（\texttt  {busy\_load}）}{6}{subsubsection.4.4.2}\protected@file@percent }
+\newlabel{eq:hb_jitter}{{17}{6}{多源融合空口忙占率估计（\texttt {busy\_load}）}{equation.17}{}}
+\newlabel{eq:busy_load}{{18}{6}{多源融合空口忙占率估计（\texttt {busy\_load}）}{equation.18}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-D}3}异构 AP/频段/基站独立队列估计}{6}{subsubsection.4.4.3}\protected@file@percent }
+\newlabel{eq:ap_queue}{{19}{6}{异构 AP/频段/基站独立队列估计}{equation.19}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {\mbox  {IV-D}4}三类漫游交接事件机与事件驱动稀疏输出}{6}{subsubsection.4.4.4}\protected@file@percent }
+\newlabel{eq:roam_fsm}{{20}{6}{三类漫游交接事件机与事件驱动稀疏输出}{equation.20}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces \textsc  {DecoupleTrace}{} 软件分层并发模型与 ns-3 两跳联合仿真拓扑图。左侧展示 Flutter 工作台、Android 无线遥测与 Rust 双线程无锁探测核心；右侧展示 ns-3 中 Hop 1（802.11ax 半双工 + 背景争用 STA + 动态队列）与 Hop 2（全双工 \texttt  {MahimahiGate}）的精确协同。}}{7}{figure.4}\protected@file@percent }
+\newlabel{fig:impl_stack}{{4}{7}{\sys {} 软件分层并发模型与 ns-3 两跳联合仿真拓扑图。左侧展示 Flutter 工作台、Android 无线遥测与 Rust 双线程无锁探测核心；右侧展示 ns-3 中 Hop 1（802.11ax 半双工 + 背景争用 STA + 动态队列）与 Hop 2（全双工 \texttt {MahimahiGate}）的精确协同。}{figure.4}{}}
+\@writefile{loa}{\contentsline {algorithm}{\numberline {2}{\ignorespaces 零干扰无线移动轨迹合成算法}}{7}{algorithm.2}\protected@file@percent }
+\newlabel{alg:wireless_synth}{{2}{7}{三类漫游交接事件机与事件驱动稀疏输出}{algorithm.2}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {V}系统实现与 ns-3 两跳重放引擎}{7}{section.5}\protected@file@percent }
+\newlabel{sec:impl}{{V}{7}{系统实现与 ns-3 两跳重放引擎}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-A}}零依赖 Rust 探测核心与双线程定时模型}{7}{subsection.5.1}\protected@file@percent }
+\newlabel{subsec:rust_core}{{\mbox  {V-A}}{7}{零依赖 Rust 探测核心与双线程定时模型}{subsection.5.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-B}}跨平台 Flutter 3-Tab 工作台与 Android 无线遥测}{7}{subsection.5.2}\protected@file@percent }
+\newlabel{subsec:flutter_ui}{{\mbox  {V-B}}{7}{跨平台 Flutter 3-Tab 工作台与 Android 无线遥测}{subsection.5.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-C}}ns-3 两跳联合仿真重放引擎}{7}{subsection.5.3}\protected@file@percent }
+\newlabel{subsec:ns3_replay}{{\mbox  {V-C}}{7}{ns-3 两跳联合仿真重放引擎}{subsection.5.3}{}}
+\citation{newreno2012}
+\citation{cubic2008}
+\citation{bbr2016}
+\citation{vegas1995}
+\newlabel{eq:ns3_dist}{{21}{8}{ns-3 两跳联合仿真重放引擎}{equation.21}{}}
+\newlabel{eq:ns3_nf}{{22}{8}{ns-3 两跳联合仿真重放引擎}{equation.22}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {VI}实验评估与案例分析}{8}{section.6}\protected@file@percent }
+\newlabel{sec:eval}{{VI}{8}{实验评估与案例分析}{section.6}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-A}}合成算法保真度与系统开销微基准}{8}{subsection.6.1}\protected@file@percent }
+\newlabel{subsec:microbench}{{\mbox  {VI-A}}{8}{合成算法保真度与系统开销微基准}{subsection.6.1}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces 合成算法保真度微基准与主动探测流量开销对比。(a) 在 $+2.0$\,ms/s 时钟漂移下精确恢复 10.0\,ms 基础时延、保留 $t=1$\,ms 的 22\,ms HARQ 微卡顿并 100\% 区分非拥塞丢包与队列溢出；(b) 无线模式恒定仅需 0.138\,Mbps，降载超过 99.4\%--99.95\%。}}{8}{figure.5}\protected@file@percent }
+\newlabel{fig:microbench}{{5}{8}{合成算法保真度微基准与主动探测流量开销对比。(a) 在 $+2.0$\,ms/s 时钟漂移下精确恢复 10.0\,ms 基础时延、保留 $t=1$\,ms 的 22\,ms HARQ 微卡顿并 100\% 区分非拥塞丢包与队列溢出；(b) 无线模式恒定仅需 0.138\,Mbps，降载超过 99.4\%--99.95\%。}{figure.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-B}}$M \times N$ 解耦两跳 ns-3 联合仿真评估}{8}{subsection.6.2}\protected@file@percent }
+\newlabel{subsec:twohop_eval}{{\mbox  {VI-B}}{8}{\texorpdfstring {$M \times N$}{M x N} 解耦两跳 ns-3 联合仿真评估}{subsection.6.2}{}}
+\citation{mahimahi2015}
+\citation{sprout2013}
+\citation{pantheon2018}
+\citation{mininet2010}
+\citation{ns3_2010}
+\citation{pathload2002}
+\citation{pathchirp2003}
+\citation{paxson1998clock}
+\citation{moon1999clock}
+\citation{gettys2012bufferbloat}
+\@writefile{lot}{\contentsline {table}{\numberline {IV}{\ignorespaces $M\times N$ 解耦两跳联合仿真评测矩阵（第一跳固定为 \texttt  {wifi\_room\_to\_4g\_walk.csv}，自由组合 4 类第二跳有线回程）}}{9}{table.4}\protected@file@percent }
+\newlabel{tab:twohop_matrix}{{IV}{9}{$M\times N$ 解耦两跳联合仿真评测矩阵（第一跳固定为 \texttt {wifi\_room\_to\_4g\_walk.csv}，自由组合 4 类第二跳有线回程）}{table.4}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces $M\times N$ 解耦两跳仿真结果对比。仅替换第二跳有线轨迹即可在同一无线移动场景上清晰揭示 4 种标准 TCP 协议在吞吐与排队时延上的显著分化。}}{9}{figure.6}\protected@file@percent }
+\newlabel{fig:twohop_eval}{{6}{9}{$M\times N$ 解耦两跳仿真结果对比。仅替换第二跳有线轨迹即可在同一无线移动场景上清晰揭示 4 种标准 TCP 协议在吞吐与排队时延上的显著分化。}{figure.6}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {VII}相关工作}{9}{section.7}\protected@file@percent }
+\newlabel{sec:related}{{VII}{9}{相关工作}{section.7}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-A}}轨迹驱动网络仿真与回放平台}{9}{subsection.7.1}\protected@file@percent }
+\citation{lumos5g2020}
+\citation{xcal2021}
+\bibstyle{IEEEtran}
+\bibdata{bib/refs}
+\bibcite{newreno2012}{1}
+\bibcite{cubic2008}{2}
+\bibcite{vegas1995}{3}
+\bibcite{bbr2016}{4}
+\bibcite{mahimahi2015}{5}
+\bibcite{pantheon2018}{6}
+\bibcite{sprout2013}{7}
+\bibcite{lumos5g2020}{8}
+\bibcite{xcal2021}{9}
+\bibcite{gettys2012bufferbloat}{10}
+\bibcite{ns3_2010}{11}
+\bibcite{ieee80211ax}{12}
+\bibcite{paxson1998clock}{13}
+\bibcite{moon1999clock}{14}
+\bibcite{fips180_4}{15}
+\bibcite{rfc2104}{16}
+\bibcite{mininet2010}{17}
+\bibcite{pathload2002}{18}
+\bibcite{pathchirp2003}{19}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-B}}主动带宽测量、时钟校准与缓冲膨胀识别}{10}{subsection.7.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-C}}移动无线网络实地测量工具}{10}{subsection.7.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {VIII}总结与展望}{10}{section.8}\protected@file@percent }
+\newlabel{sec:conclusion}{{VIII}{10}{总结与展望}{section.8}{}}
+\@writefile{toc}{\contentsline {section}{参考文献}{10}{section*.1}\protected@file@percent }
+\gdef \@abspage@last{10}

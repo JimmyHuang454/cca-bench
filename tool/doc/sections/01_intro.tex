@@ -1,0 +1,57 @@
+\section{引言}\label{sec:intro}
+
+传输层拥塞控制算法（Congestion Control Algorithm, CCA）——从经典的丢包驱动算法 NewReno~\cite{newreno2012} 与 CUBIC~\cite{cubic2008}，到时延驱动的 Vegas~\cite{vegas1995}，再到基于带宽-时延积（BDP）建模的 BBR~\cite{bbr2016}——在真实互联网中的行为高度依赖于毫秒乃至单包级的链路动态。由于现网直接开展大规模可重复对比实验成本高昂且信道不可控，基于实测轨迹驱动的仿真（trace-driven simulation）——如 Mahimahi~\cite{mahimahi2015}、Pantheon~\cite{pantheon2018} 与 Sprout/Cellsim~\cite{sprout2013}——已成为网络系统评估的主流范式。
+
+然而，随着移动终端普遍经由「第一跳共享无线空口（Wi-Fi 6 / 4G LTE / 5G NR）+ 第二跳全双工有线宽带回程（光猫/路由 WAN 至公网服务器）」接入互联网，**现有同类网络轨迹采集工具暴露出五类难以回避的根本缺陷**：
+
+\begin{enumerate}
+  \item \textbf{无法模拟上下行不对称（Asymmetric Up/Down Links）}：现有许多采集脚本与回放轨迹仅记录单向吞吐（例如仅测下行容量），或在时延与队列建模中简单采用 $\mathrm{RTT}/2$ 对称假设。然而真实家庭宽带（如 100\,Mbps 下行 / 30\,Mbps 上行）、蜂窝链路以及非对称公网路由的上下行容量、单向传播时延与瓶颈缓冲区深度往往截然不同，忽略不对称性会导致 ACK 压缩与反向拥塞行为完全失真。
+  \item \textbf{无法模拟单包级波动与精确非拥塞丢包}：现有轨迹通常将传播时延设为固定常量，仅按 100\,ms 或 1\,s 粗粒度输出平均速率，无法在同一毫秒内表达不同数据包的异构传播微卡顿（如底层 L2/HARQ 重传抖动），更难以在不污染队列模型的前提下精确注入与拥塞无关的物理信道丢包。
+  \item \textbf{无法无干扰采集无线移动轨迹（Wireless Trace 缺失）}：现有工具面对 Wi-Fi 或蜂窝网络时，要么仅依赖昂贵专用诊断工具采集离线射频日志而无法直接驱动包级仿真~\cite{lumos5g2020,xcal2021}，要么直接采用端到端双向饱和打流。后者不仅在半双工 CSMA/CA 空口诱发剧烈的上下行自碰撞、固化「非饱和态失真」，还完全缺失 SSID/BSSID、频段、RSSI/RSRP/RSRQ/SINR 以及多人共享空口忙占率等无线物理层关键状态。
+  \item \textbf{两跳紧耦合且缺乏异构 AP 队列与漫游语义}：现有单跳采集将无线移动过程与某条特定有线回程永久绑定，评测 $M$ 种无线场景与 $N$ 种有线回程需要 $M \times N$ 次重复实地采集；同时，固定单一缓冲区模型无法刻画 5\,GHz Wi-Fi 6 主路由（深队列）、2.4\,GHz 扩展器（浅队列）与 4G/5G 基站（深 RLC 队列）的队列突变，也无法区分同网漫游暂存、基站软切换缓存与跨网硬切换清队。
+  \item \textbf{时钟漂移与自致缓冲膨胀在原始日志中混叠}：在无硬件时钟同步的广域网测量中，原始单向到达时间差同时叠加了晶振线性漂移、探测流自身堆积的缓冲膨胀~\cite{gettys2012bufferbloat}与两类丢包（信道随机丢包 vs. 队尾溢出丢包），直接重放会引入严重的「双重排队」失真。
+\end{enumerate}
+
+\begin{figure}[!t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[node distance=4.5mm and 5mm]
+  % Top panel: Traditional Coupled
+  \node[hdr=pcrimson,minimum width=8.2cm] (t1) {(a) 现有同类单跳采集工具（上下行受限 $\cdot$ 无单包波动 $\cdot$ 无无线轨迹 $\cdot$ $M\times N$ 采集）};
+  \node[blk=pcrimson,below=3mm of t1,xshift=-2.7cm,minimum width=2.2cm] (c_sta) {终端 STA\\(Wi-Fi/5G)};
+  \node[blk=pslate,right=8mm of c_sta,minimum width=2.3cm] (c_pipe) {单跳黑盒管道\\{\scriptsize 粗粒度饱和打流}};
+  \node[blk=pblue,right=8mm of c_pipe,minimum width=1.8cm] (c_srv) {公网 Server};
+  \draw[arr=pcrimson,<->] (c_sta) -- (c_pipe);
+  \draw[arr=pcrimson,<->] (c_pipe) -- (c_srv);
+  \node[lbl,below=1.5mm of c_pipe,text=pcrimson!85!black] {半双工自干扰 $\cdot$ 恒定时延/固定队列 $\cdot$ 无线与有线紧耦合};
+
+  % Bottom panel: DecoupleTrace
+  \node[hdr=pteal,below=11mm of t1,minimum width=8.2cm] (t2) {(b) 新工具 \sys{}：解耦两跳采集与 $M\times N$ ns-3 联合仿真（仅需 $M+N$ 次采集）};
+
+  \node[blk=pteal,below=3mm of t2,xshift=-2.15cm,minimum width=3.8cm] (w_col) {第一跳：纯无线移动轨迹 ($M$ 份)\\{\scriptsize 零流量遥测 + 20\,ms 心跳 / Micro-Chirp}\\{\scriptsize \texttt{datasets/wireless/*.csv}（14 列）}};
+  \node[blk=pblue,right=3mm of w_col,minimum width=3.8cm] (l_col) {第二跳：全双工有线轨迹 ($N$ 份)\\{\scriptsize 独立上下行 $\cdot$ 同毫秒多批次 $\cdot$ \texttt{-1}丢包槽}\\{\scriptsize \texttt{datasets/wired/*.csv}（8 列）}};
+
+  \node[blk=pslate,below=5.5mm of t2,yshift=-11mm,minimum width=8.2cm,minimum height=11.5mm] (ns3) {};
+  \node[lbl,anchor=north west,font=\scriptsize\bfseries,text=pnavy] at ([xshift=2pt,yshift=-1pt]ns3.north west) {ns-3 两跳自由组合仿真引擎 (\texttt{tcp-wifi-bench})};
+  \node[blk=pteal,minimum width=1.65cm,minimum height=5.5mm] (n0) at ([xshift=-2.95cm,yshift=-1.8mm]ns3.center) {Node 0\\STA};
+  \node[blk=pamber,minimum width=1.75cm,minimum height=5.5mm] (n1) at ([xshift=0.0cm,yshift=-1.8mm]ns3.center) {Node 1\\AP / 动态队列};
+  \node[blk=pblue,minimum width=1.65cm,minimum height=5.5mm] (n2) at ([xshift=2.95cm,yshift=-1.8mm]ns3.center) {Node 2\\Server};
+  \draw[arr=pteal,<->] (n0) -- node[above,font=\tiny,text=pteal!85!black] {802.11ax 半双工} (n1);
+  \draw[arr=pblue,<->] (n1) -- node[above,font=\tiny,text=pblue!85!black] {MahimahiGate} (n2);
+
+  \draw[arr=pteal] (w_col.south) -- ++(0,-2.2mm) -| (n0.north);
+  \draw[arr=pblue] (l_col.south) -- ++(0,-2.2mm) -| (n2.north);
+\end{tikzpicture}%
+}
+\caption{现有同类单跳采集工具与新工具 \sys{} 的架构对比。\sys{} 将无线空口与全双工有线回程彻底解耦，以 $O(M+N)$ 采集开销实现 $M\times N$ 物理级联合仿真，并逐一消除上下行对称假设、单包波动缺失与无线自干扰问题。}
+\label{fig:paradigm}
+\end{figure}
+
+针对上述五类痛点，本文设计并实现了一套跨平台（Android / macOS / Windows / Linux）的解耦两跳网络轨迹采集、自动合成与 ns-3 联合仿真新工具——\textbf{\sys{}}（图~\ref{fig:paradigm}）。新工具的核心理念是**「物理两跳解耦、上下行独立精细建模、无线零干扰遥测与 ns-3 原生空口重放结合」**，其对现有工具痛点的针对性解决机制构成本文的四项主要贡献：
+
+\begin{itemize}
+  \item \textbf{解耦两跳架构与双轨标准化格式}（第~\ref{sec:arch} 节）：设计 14 列纯无线移动轨迹（\texttt{datasets/wireless/}）与 8 列全双工有线逐槽位轨迹（\texttt{datasets/wired/}）。有线轨迹原生支持**独立上下行容量/时延/动态队列**、**同毫秒多行逐批次单包波动**与 \texttt{delay=-1} 精确丢包槽位；无线轨迹专注记录零干扰射频状态、多用户空口忙占率、异构 AP 队列与漫游交接事件，以 $O(M+N)$ 采集支撑 $M\times N$ 自由组合仿真。
+  \item \textbf{高精度探测引擎与信号解混叠合成算法}（第~\ref{sec:algo} 节）：在有线模式下采用 2000\,ms 脉冲饱和 + 150\,ms 微排空周期与双线程纳秒级自旋对齐发包，提出下包络线性时钟漂移消除、25\,ms 滑窗驻留排队剥离、0.5\,ms 单包微卡顿量化、基于队列占用比的非拥塞丢包分离与周期队列反演算法；在无线模式下以 0.138\,Mbps 错峰轻探测融合终端 RSSI/RSRP/RSRQ/SINR/OBSS/QBSS 遥测，无干扰重构空口负载与漫游事件机。
+  \item \textbf{零依赖跨平台工程实现与 ns-3 两跳闭环}（第~\ref{sec:impl} 节）：基于纯 Rust（零外部 crate 依赖，单二进制 $<700$\,KB）实现内置 HMAC-SHA256 鉴权的服务端与客户端核心，通过 C-FFI 驱动四端 Flutter 3-Tab 可视化工作台与 Android 原生无线遥测，并打通 ns-3 原生 802.11ax 半双工 MAC/PHY + \texttt{MahimahiGate} 两跳重放引擎。
+  \item \textbf{微基准与标准传输协议联合仿真验证}（第~\ref{sec:eval} 节）：验证了时钟漂移消除（误差 $<0.5$\,ms）、两类丢包 100\% 分离及无线采集降载（$>99.6\%$）；在 NewReno、CUBIC、BBR、Vegas 等标准 TCP 协议上的 $M \times N$ 联合仿真定量展示了新工具刻画上下行不对称、单包波动、异构 AP 缩容漫游与两跳瓶颈交互的高保真能力。
+\end{itemize}

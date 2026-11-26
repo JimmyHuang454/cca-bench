@@ -1,0 +1,5 @@
+time_ms,tech,ssid,ap_id,freq_mhz,bw_mhz,rssi_dbm,sinr_db,busy_load,bg_users,bg_mode,ap_qdisc,tdd_ul_ratio,ap_queue_pkts,sta_queue_pkts,event,comment
+0,WIFI6,CafeGuest,AP_Cafe_5G,5240,80,-56,26,0.42,12,BURSTY,FQ,,482,218,,咖啡馆12人突发争用 (src=QBSS; eta_hd=0.83; dl_ref=258M; ul_ref=168M)
+2500,,,,,,,,0.64,14,,,,,,,高峰点单并发突发加剧
+5000,,,,,,,,0.32,8,,,,,,,突发回落
+8000,,,,,,,,,,,,,,,END,end

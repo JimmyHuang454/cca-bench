@@ -1,0 +1,16 @@
+{
+  "group": "wifi-hd",
+  "description": "Half-duplex Wi-Fi (*.hd.csv) contention, slow-STA/AP-queue & BSS roaming simulation traces",
+  "scenarios": [
+    {
+      "name": "home_wifi_living_to_bedroom",
+      "trace": "home_wifi_living_to_bedroom.hd.csv",
+      "description": "Home Wi-Fi 6 living room -> bedroom wall fade -> 2.4GHz AP2 roam (Hold 35ms, 1 elastic bg)"
+    },
+    {
+      "name": "cafe_multi_user_wifi",
+      "trace": "cafe_multi_user.hd.csv",
+      "description": "Cafe shared Wi-Fi 6 AP with 8-14 bursty users and FQ isolation"
+    }
+  ]
+}

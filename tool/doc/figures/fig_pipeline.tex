@@ -1,0 +1,37 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pplum}{RGB}{123,78,158}
+
+\tikzset{
+  >={Stealth[length=5.5pt,width=3.8pt]},
+  stage/.style={draw=#1!85!black,fill=#1!10,rounded corners=3.5pt,line width=0.85pt,align=center,font=\scriptsize,minimum width=2.75cm,minimum height=1.35cm,inner sep=4pt},
+  arr/.style={->,line width=1.2pt,draw=pnavy!80},
+}
+
+\begin{document}
+\begin{tikzpicture}
+  \node[stage=pnavy] (p0) at (0,0) {\textbf{同步脉冲探测}\\{\tiny PMTU + 200\,ms 探底}\\{\tiny 50\,ms 追速饱和}\\{\tiny + 自适应早停微排空}};
+  \node[stage=pblue,right=6mm of p0] (p1) {\textbf{NTP + 去漂移}\\{\tiny \texttt{echo\_hold} 零偏 RTT}\\{\tiny 下包络扣残余漂移}\\{\tiny 不对称基准归一化}};
+  \node[stage=pteal,right=6mm of p1] (p2) {\textbf{滑窗队列剥离}\\{\tiny 25\,ms 最小滑窗}\\{\tiny 扣除自致缓冲膨胀}\\{\tiny 保留 0.5\,ms 微卡顿}};
+  \node[stage=pcrimson,right=6mm of p2] (p3) {\textbf{丢包精准分离}\\{\tiny $p_{\mathrm{sat}}$ vs.\ $p_{\mathrm{drain}}$ 差分}\\{\tiny 过滤溢出/Policer/AQM}\\{\tiny 低载缺失 $\to$ \texttt{-1} 槽位}};
+  \node[stage=pamber,right=6mm of p3] (p4) {\textbf{队列/Policer 反演}\\{\tiny $\Delta d_c < 2$\,ms 判 \texttt{queue=0}}\\{\tiny Little 定律反演 $\widehat{Q}_c$}\\{\tiny 变化 $\ge 15\%$ 输出}};
+  \node[stage=pplum,right=6mm of p4] (p5) {\textbf{分方向压缩输出}\\{\tiny \texttt{dir = U / D} 独立}\\{\tiny 微排空掩码延续 \texttt{speed}}\\{\tiny 6 列 \texttt{Lines} CSV}};
+
+  \draw[arr] (p0) -- (p1);
+  \draw[arr] (p1) -- (p2);
+  \draw[arr] (p2) -- (p3);
+  \draw[arr] (p3) -- (p4);
+  \draw[arr] (p4) -- (p5);
+\end{tikzpicture}
+\end{document}

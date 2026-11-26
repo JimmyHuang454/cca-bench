@@ -766,11 +766,9 @@ def parse_line_v2_csv(path: Path, *, default_one_way_delay_ms: float = DEFAULT_O
 
 
 def is_lines_v2_path(path: Path) -> bool:
-    """Return True if path resides under a lines_v2 directory tree or uses v2 queue columns."""
+    """Return True if path resides under a wired/ directory tree."""
     parts = {p.lower() for p in path.resolve().parts}
-    if 'lines_v2' in parts:
-        return True
-    return False
+    return 'wired' in parts
 
 
 def write_line_csv(

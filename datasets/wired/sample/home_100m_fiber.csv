@@ -1,0 +1,5 @@
+time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment
+0,8,8,10,10,400,400,home_100m_fiber: 96Mbps full-duplex | 20ms WAN RTT | 400 pkts ONU buffer
+2000,5,8,12,10,300,400,evening_cross_traffic: uplink squeezed to 60Mbps
+3500,8,8,10,10,400,400,recovered_to_96Mbps
+5000,0,0,,,,,end

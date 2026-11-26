@@ -1,12 +1,12 @@
 # Top-level Makefile for copa-delta-repro
 # Delegates ns-3 benchmark targets to ns3/Makefile and kernel unit tests to kernel/tcp_copa_auto/Makefile.
 
-.PHONY: help test test-core test-bench setup-bench build-bench workloads convert-mahimahi \
+.PHONY: help test test-core test-bench test-ccas setup-bench build-bench build-ccas workloads convert-mahimahi \
         trace_to_lines cache_to_workload \
         tool-help build-tool test-tool run-trace-server run-trace-client \
-        bench bench-wired bench-wifi bench-synth bench-4g bench-lte bench-5g bench-leo \
+        bench bench-ccas report-ccas bench-wired bench-wifi bench-synth bench-4g bench-lte bench-5g bench-leo \
         bench-lines-quick bench-lines bench-datasets bench-full \
-        summary report clean-bench clean-all \
+        summary report clean-bench clean-ccas clean-all \
         lines mobile basic 4g-paper lte leo figures clean-results
 
 help:
@@ -38,9 +38,9 @@ run-trace-server:
 run-trace-client:
 	$(MAKE) -C tool run-client
 
-setup-bench build-bench workloads convert-mahimahi trace_to_lines cache_to_workload \
-bench bench-wired bench-wifi bench-synth bench-4g bench-lte bench-5g bench-leo \
+setup-bench build-bench build-ccas test-ccas workloads convert-mahimahi trace_to_lines cache_to_workload \
+bench bench-ccas report-ccas bench-wired bench-wifi bench-synth bench-4g bench-lte bench-5g bench-leo \
 bench-lines-quick bench-lines bench-datasets bench-full \
-summary report clean-bench clean-all \
+summary report clean-bench clean-ccas clean-all \
 lines mobile basic 4g-paper lte leo figures clean-results:
 	$(MAKE) -C ns3 $@

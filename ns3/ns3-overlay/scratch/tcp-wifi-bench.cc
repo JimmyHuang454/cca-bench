@@ -1,9 +1,18 @@
 /*
- * 802.11ax Wi-Fi TCP CCA benchmark (ns-3 native Wi-Fi MAC/PHY + CSMA/CA contention).
- * Supports all Copa-Auto / Mortise / ns-3 native CCAs, Bulk & Mortise .wk workloads,
- * UDP capacity probe, fast/slow clock granularity, and unified --evalJson output.
+ * 802.11ax Wi-Fi + Full-Duplex Wired Two-Hop TCP CCA benchmark.
+ *
+ * Supports decoupled two-hop simulation:
+ *   Hop 1 (Wireless Half-Duplex): `--wirelessTrace=datasets/wireless/.../*.csv`
+ *       Drives ns-3 native 802.11ax MAC/PHY RSSI distance, competing STAs (`busy_load`),
+ *       and per-AP/band/cell dynamic `FifoQueueDisc` resizing + roaming hold/flush.
+ *   Hop 2 (Wired Full-Duplex):    `--wiredTrace=datasets/wired/.../*.csv`
+ *       Drives full-duplex slot-level capacity, per-batch delay, `-1` drop slots, and dynamic queue
+ *       on the AP <-> Server PointToPoint backhaul link!
  */
 #include "mortise-workload.h"
+#include "tcp-trace-bench/line-model.h"
+#include "tcp-trace-bench/line-model.cc"
+#include "tcp-trace-bench/link-gates.h"
 
 #include "ns3/applications-module.h"
 #include "ns3/core-module.h"
@@ -12,12 +21,15 @@
 #include "ns3/mobility-module.h"
 #include "ns3/network-module.h"
 #include "ns3/point-to-point-module.h"
+#include "ns3/traffic-control-module.h"
 #include "ns3/wifi-module.h"
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -25,6 +37,85 @@ using namespace ns3;
 
 namespace
 {
+
+struct WirelessTraceRow
+{
+    double timeS{0.0};
+    std::string tech{"WIFI"};
+    std::string ssid{"WIFI_NET"};
+    std::string apId{"AP_0"};
+    uint32_t freqMhz{5180};
+    double rssiDbm{-55.0};
+    double rsrqDb{-3.0};
+    double sinrDb{25.0};
+    double txPhyMbps{300.0};
+    double rxPhyMbps{300.0};
+    double busyLoad{0.05};
+    int64_t apQueuePkts{600};
+    std::string event;
+};
+
+std::vector<WirelessTraceRow>
+ParseWirelessTraceCsv(const std::string& path, double& outDurS)
+{
+    std::vector<WirelessTraceRow> rows;
+    std::ifstream in(path);
+    if (!in.good())
+    {
+        return rows;
+    }
+    std::string line;
+    bool headerSkipped = false;
+    while (std::getline(in, line))
+    {
+        if (line.empty() || line[0] == '#') continue;
+        if (!headerSkipped)
+        {
+            headerSkipped = true;
+            continue;
+        }
+        std::vector<std::string> cols;
+        std::string cur;
+        bool inQuotes = false;
+        for (char c : line)
+        {
+            if (c == '"') inQuotes = !inQuotes;
+            else if (c == ',' && !inQuotes)
+            {
+                cols.push_back(cur);
+                cur.clear();
+            }
+            else cur.push_back(c);
+        }
+        cols.push_back(cur);
+        if (cols.size() < 12) continue;
+        WirelessTraceRow r;
+        try
+        {
+            double tMs = std::stod(cols[0]);
+            r.timeS = tMs / 1000.0;
+            outDurS = std::max(outDurS, r.timeS);
+            r.tech = cols[1];
+            r.ssid = cols[2];
+            r.apId = cols[3];
+            if (!cols[4].empty()) r.freqMhz = static_cast<uint32_t>(std::stoul(cols[4]));
+            if (!cols[5].empty()) r.rssiDbm = std::stod(cols[5]);
+            if (!cols[6].empty()) r.rsrqDb = std::stod(cols[6]);
+            if (!cols[7].empty()) r.sinrDb = std::stod(cols[7]);
+            if (!cols[8].empty()) r.txPhyMbps = std::stod(cols[8]);
+            if (!cols[9].empty()) r.rxPhyMbps = std::stod(cols[9]);
+            if (!cols[10].empty()) r.busyLoad = std::clamp(std::stod(cols[10]), 0.0, 0.90);
+            if (!cols[11].empty()) r.apQueuePkts = std::stoll(cols[11]);
+            if (cols.size() >= 13) r.event = cols[12];
+        }
+        catch (...)
+        {
+            continue;
+        }
+        rows.push_back(r);
+    }
+    return rows;
+}
 
 std::vector<double> g_rttMs;
 uint64_t g_retx{0};
@@ -211,6 +302,8 @@ main(int argc, char* argv[])
     uint32_t channelWidthMhz = 80;
     uint32_t bgStas = 0;
     double bgMbpsEach = 0.0;
+    uint32_t obssAps = 0;
+    double obssMbpsEach = 25.0;
     double serverDelayMs = 10.0;
     double durS = 40.0;
     double warmupS = 5.0;
@@ -223,6 +316,8 @@ main(int argc, char* argv[])
     double capacityMbps = 0.0;
     double baseRttMs = 0.0;
     std::string workloadFile;
+    std::string wirelessTrace;
+    std::string wiredTrace;
 
     CommandLine cmd(__FILE__);
     cmd.AddValue("cc", "Congestion control algorithm", cc);
@@ -231,7 +326,9 @@ main(int argc, char* argv[])
     cmd.AddValue("channelWidthMhz", "Wi-Fi channel width MHz (20/40/80)", channelWidthMhz);
     cmd.AddValue("bgStas", "Number of competing background STAs", bgStas);
     cmd.AddValue("bgMbpsEach", "UDP load per background STA in Mbps", bgMbpsEach);
-    cmd.AddValue("serverDelayMs", "Wired backhaul one-way delay in ms", serverDelayMs);
+    cmd.AddValue("obssAps", "Number of neighboring co-channel OBSS AP+STA pairs sharing the Wi-Fi channel", obssAps);
+    cmd.AddValue("obssMbpsEach", "UDP interference load per OBSS neighbor AP in Mbps", obssMbpsEach);
+    cmd.AddValue("serverDelayMs", "Wired backhaul one-way delay in ms (when --wiredTrace is omitted)", serverDelayMs);
     cmd.AddValue("durS", "Simulation duration in s", durS);
     cmd.AddValue("warmupS", "Warmup window in s", warmupS);
     cmd.AddValue("clockGranularityMs", "TCP ClockGranularity in ms", clockGranularityMs);
@@ -243,7 +340,38 @@ main(int argc, char* argv[])
     cmd.AddValue("capacityMbps", "Reference channel capacity Mbps from UDP probe", capacityMbps);
     cmd.AddValue("baseRttMs", "Reference unloaded base RTT ms", baseRttMs);
     cmd.AddValue("workloadFile", "Optional CSV workload file (time,size[,comment])", workloadFile);
+    cmd.AddValue("wirelessTrace", "Hop-1 Wireless Mobility Trace CSV (datasets/wireless/...)", wirelessTrace);
+    cmd.AddValue("wiredTrace", "Hop-2 Full-Duplex Wired Slot Trace CSV (datasets/wired/...)", wiredTrace);
     cmd.Parse(argc, argv);
+
+    std::vector<WirelessTraceRow> wirelessRows;
+    double traceDurS = 0.0;
+    if (!wirelessTrace.empty())
+    {
+        wirelessRows = ParseWirelessTraceCsv(wirelessTrace, traceDurS);
+        NS_ABORT_MSG_IF(wirelessRows.empty(), "No rows found in --wirelessTrace=" << wirelessTrace);
+        warmupS = 0.0;
+        if (bgStas == 0)
+        {
+            bgStas = 2;
+        }
+    }
+
+    tracebench::LineV2ScenarioData wiredScenario;
+    const bool hasWiredTrace = !wiredTrace.empty();
+    if (hasWiredTrace)
+    {
+        wiredScenario = tracebench::ReadLineV2Csv(wiredTrace, serverDelayMs);
+        traceDurS = (traceDurS > 0.5)
+                        ? std::min(traceDurS, wiredScenario.endMs / 1000.0)
+                        : (wiredScenario.endMs / 1000.0);
+        serverDelayMs = 0.0; // Wired propagation delay is applied per-slot by MahimahiGate
+        warmupS = 0.0;
+    }
+    if (traceDurS > 0.5)
+    {
+        durS = traceDurS;
+    }
 
     RngSeedManager::SetSeed(seed);
     RngSeedManager::SetRun(run);
@@ -284,6 +412,22 @@ main(int argc, char* argv[])
     backhaul.SetDeviceAttribute("DataRate", StringValue("10Gbps"));
     backhaul.SetChannelAttribute("Delay", TimeValue(MilliSeconds(serverDelayMs)));
     NetDeviceContainer bhDevs = backhaul.Install(serverNode.Get(0), apNode.Get(0));
+
+    // Attach Hop-2 Full-Duplex Wired Slot Trace (`--wiredTrace`) to AP <-> Server backhaul!
+    Ptr<tracebench::MahimahiGate> wiredDownGate;
+    Ptr<tracebench::MahimahiGate> wiredUpGate;
+    if (hasWiredTrace)
+    {
+        Ptr<PointToPointNetDevice> srvDev = DynamicCast<PointToPointNetDevice>(bhDevs.Get(0));
+        Ptr<PointToPointNetDevice> apBhDev = DynamicCast<PointToPointNetDevice>(bhDevs.Get(1));
+        wiredDownGate = CreateObject<tracebench::MahimahiGate>();
+        wiredDownGate->SetupLinesV2(apBhDev, wiredScenario.down, 600 * 1500ULL, true);
+        apBhDev->SetReceiveErrorModel(wiredDownGate);
+
+        wiredUpGate = CreateObject<tracebench::MahimahiGate>();
+        wiredUpGate->SetupLinesV2(srvDev, wiredScenario.up, 600 * 1500ULL, false);
+        srvDev->SetReceiveErrorModel(wiredUpGate);
+    }
 
     YansWifiChannelHelper channel;
     channel.SetPropagationDelay("ns3::ConstantSpeedPropagationDelayModel");
@@ -331,6 +475,25 @@ main(int argc, char* argv[])
     internet.Install(apNode);
     internet.Install(staNodes);
 
+    // Install configurable FifoQueueDisc on AP (downlink buffer) and primary STA (uplink buffer)
+    // so per-AP / per-band (5GHz vs 2.4GHz) / per-cell queue sizes (`ap_queue_pkts`)
+    // and handover queue flushes (`HARD_HO_FLUSH`) are dynamically enforced on Hop-1!
+    uint32_t initDownQ = (!wirelessRows.empty() && wirelessRows[0].apQueuePkts > 0)
+                             ? static_cast<uint32_t>(wirelessRows[0].apQueuePkts)
+                             : 600U;
+    uint32_t initUpQ = std::max(initDownQ / 2, 64U);
+    TrafficControlHelper tchAp;
+    tchAp.SetRootQueueDisc("ns3::FifoQueueDisc",
+                           "MaxSize",
+                           QueueSizeValue(QueueSize(QueueSizeUnit::PACKETS, std::max(initDownQ, 16U))));
+    QueueDiscContainer apQdiscs = tchAp.Install(apDev);
+
+    TrafficControlHelper tchSta;
+    tchSta.SetRootQueueDisc("ns3::FifoQueueDisc",
+                            "MaxSize",
+                            QueueSizeValue(QueueSize(QueueSizeUnit::PACKETS, std::max(initUpQ, 16U))));
+    QueueDiscContainer staQdiscs = tchSta.Install(staDevs.Get(0));
+
     Ipv4AddressHelper ipv4;
     ipv4.SetBase("10.1.1.0", "255.255.255.0");
     ipv4.Assign(bhDevs);
@@ -338,6 +501,72 @@ main(int argc, char* argv[])
     ipv4.Assign(apDev);
     Ipv4InterfaceContainer staIfaces = ipv4.Assign(staDevs);
     Ipv4GlobalRoutingHelper::PopulateRoutingTables();
+
+    // Optional neighboring co-channel OBSS Wi-Fi networks (distinct SSIDs on the SAME YansWifiChannel)
+    // to simulate multi-Wi-Fi apartment/office CCA contention and hidden-node/SINR collisions.
+    // Installed after PopulateRoutingTables() so GlobalRouter does not confuse multiple BSS subnets
+    // sharing one physical YansWifiChannel (each OBSS AP <-> STA pair communicates directly via L2).
+    std::vector<Ptr<Application>> obssApps;
+    if (obssAps > 0)
+    {
+        NodeContainer obssApNodes;
+        NodeContainer obssStaNodes;
+        obssApNodes.Create(obssAps);
+        obssStaNodes.Create(obssAps);
+        internet.Install(obssApNodes);
+        internet.Install(obssStaNodes);
+
+        MobilityHelper obssMob;
+        Ptr<ListPositionAllocator> obssPos = CreateObject<ListPositionAllocator>();
+        for (uint32_t i = 0; i < obssAps; i++)
+        {
+            double angle = 2.0 * M_PI * i / std::max(1U, obssAps) + 0.5;
+            double rAp = 12.0 + 3.0 * (i % 3);
+            obssPos->Add(Vector(rAp * std::cos(angle), rAp * std::sin(angle), 2.0));
+        }
+        for (uint32_t i = 0; i < obssAps; i++)
+        {
+            double angle = 2.0 * M_PI * i / std::max(1U, obssAps) + 0.5;
+            double rSta = 9.0 + 3.0 * (i % 3);
+            obssPos->Add(Vector(rSta * std::cos(angle), rSta * std::sin(angle), 1.0));
+        }
+        obssMob.SetPositionAllocator(obssPos);
+        obssMob.SetMobilityModel("ns3::ConstantPositionMobilityModel");
+        obssMob.Install(obssApNodes);
+        obssMob.Install(obssStaNodes);
+
+        for (uint32_t i = 0; i < obssAps; i++)
+        {
+            Ssid obssSsid = Ssid("obss-neighbor-" + std::to_string(i));
+            mac.SetType("ns3::ApWifiMac", "Ssid", SsidValue(obssSsid));
+            NetDeviceContainer oApDev = wifi.Install(phy, mac, obssApNodes.Get(i));
+            mac.SetType("ns3::StaWifiMac", "Ssid", SsidValue(obssSsid));
+            NetDeviceContainer oStaDev = wifi.Install(phy, mac, obssStaNodes.Get(i));
+
+            std::string netBase = "10.2." + std::to_string(i + 1) + ".0";
+            ipv4.SetBase(netBase.c_str(), "255.255.255.0");
+            ipv4.Assign(oApDev);
+            Ipv4InterfaceContainer oStaIface = ipv4.Assign(oStaDev);
+
+            uint16_t oport = 7000 + i;
+            PacketSinkHelper osink("ns3::UdpSocketFactory", InetSocketAddress(Ipv4Address::GetAny(), oport));
+            ApplicationContainer osa = osink.Install(obssStaNodes.Get(i));
+            osa.Start(Seconds(0.0));
+
+            double initObssMbps = (!wirelessRows.empty())
+                                      ? std::max(0.5, wirelessRows[0].busyLoad * obssMbpsEach * 2.0)
+                                      : obssMbpsEach;
+            OnOffHelper oon("ns3::UdpSocketFactory", InetSocketAddress(oStaIface.GetAddress(0), oport));
+            oon.SetAttribute("OnTime", StringValue("ns3::ConstantRandomVariable[Constant=1]"));
+            oon.SetAttribute("OffTime", StringValue("ns3::ConstantRandomVariable[Constant=0]"));
+            oon.SetAttribute("DataRate", DataRateValue(DataRate(static_cast<uint64_t>(initObssMbps * 1e6))));
+            oon.SetAttribute("PacketSize", UintegerValue(1200));
+            ApplicationContainer ota = oon.Install(obssApNodes.Get(i));
+            ota.Start(Seconds(0.15 + 0.03 * i));
+            ota.Stop(Seconds(durS));
+            obssApps.push_back(ota.Get(0));
+        }
+    }
 
     const uint16_t port = 5000;
     Ptr<PacketSink> bulkSink;
@@ -405,21 +634,121 @@ main(int argc, char* argv[])
     }
 
     // Background competing Wi-Fi STAs (CSMA/CA contention)
-    for (uint32_t i = 0; i < bgStas && bgMbpsEach > 0.0; i++)
+    std::vector<Ptr<Application>> bgApps;
+    for (uint32_t i = 0; i < bgStas && (bgMbpsEach > 0.0 || !wirelessRows.empty()); i++)
     {
         uint16_t bport = 6000 + i;
         PacketSinkHelper bs("ns3::UdpSocketFactory", InetSocketAddress(Ipv4Address::GetAny(), bport));
         ApplicationContainer bsa = bs.Install(staNodes.Get(1 + i));
         bsa.Start(Seconds(0.0));
 
+        double initBgMbps = (!wirelessRows.empty())
+                                ? std::max(0.1, wirelessRows[0].busyLoad * 180.0 / std::max(1U, bgStas))
+                                : bgMbpsEach;
         OnOffHelper bo("ns3::UdpSocketFactory", InetSocketAddress(staIfaces.GetAddress(1 + i), bport));
         bo.SetAttribute("OnTime", StringValue("ns3::ConstantRandomVariable[Constant=1]"));
         bo.SetAttribute("OffTime", StringValue("ns3::ConstantRandomVariable[Constant=0]"));
-        bo.SetAttribute("DataRate", DataRateValue(DataRate(static_cast<uint64_t>(bgMbpsEach * 1e6))));
+        bo.SetAttribute("DataRate", DataRateValue(DataRate(static_cast<uint64_t>(initBgMbps * 1e6))));
         bo.SetAttribute("PacketSize", UintegerValue(1200));
         ApplicationContainer bta = bo.Install(serverNode.Get(0));
-        bta.Start(Seconds(0.3 + 0.05 * i));
+        bta.Start(Seconds(0.2 + 0.02 * i));
         bta.Stop(Seconds(durS));
+        bgApps.push_back(bta.Get(0));
+    }
+
+    // Dynamic Hop-1 Wireless Mobility Trace replay schedule (`--wirelessTrace`):
+    // Updates primary STA distance (from measured RSSI dBm), competing STA CSMA load (`busy_load`),
+    // and per-AP/band/cell queue depth (`ap_queue_pkts`) + roaming hold (`ROAM_HOLD_*`) / flush (`HARD_HO_FLUSH`).
+    if (!wirelessRows.empty())
+    {
+        Ptr<MobilityModel> staMob = staNodes.Get(0)->GetObject<MobilityModel>();
+        Ptr<WifiNetDevice> staWifiDev = DynamicCast<WifiNetDevice>(staDevs.Get(0));
+        Ptr<WifiPhy> staPhy = staWifiDev ? staWifiDev->GetPhy() : nullptr;
+        Ptr<QueueDisc> apQd = apQdiscs.GetN() > 0 ? apQdiscs.Get(0) : nullptr;
+        Ptr<QueueDisc> staQd = staQdiscs.GetN() > 0 ? staQdiscs.Get(0) : nullptr;
+
+        for (const auto& r : wirelessRows)
+        {
+            if (r.timeS >= durS || r.event == "END") continue;
+            Simulator::Schedule(Seconds(r.timeS), [staMob, staPhy, bgApps, bgStas, obssApps, obssMbpsEach, apQd, staQd, r]() {
+                const bool isHardFlush = (r.event.find("HARD_") != std::string::npos);
+                const bool isRoamHold = (r.event.find("HOLD") != std::string::npos);
+
+                // 1. Cross-network / Cross-SSID hard handover: flush old AP & STA buffers immediately
+                if (isHardFlush)
+                {
+                    if (apQd)
+                    {
+                        while (apQd->GetNPackets() > 0)
+                        {
+                            apQd->Dequeue();
+                        }
+                    }
+                    if (staQd)
+                    {
+                        while (staQd->GetNPackets() > 0)
+                        {
+                            staQd->Dequeue();
+                        }
+                    }
+                }
+
+                // 2. Per-AP / Per-Band (5GHz vs 2.4GHz) / Per-Cell Dynamic Queue Resizing
+                if (apQd && r.apQueuePkts > 0)
+                {
+                    uint32_t newMax = static_cast<uint32_t>(std::clamp<int64_t>(r.apQueuePkts, 16, 10000));
+                    apQd->SetMaxSize(QueueSize(QueueSizeUnit::PACKETS, newMax));
+                }
+                if (staQd && r.apQueuePkts > 0)
+                {
+                    uint32_t newUpMax = static_cast<uint32_t>(std::clamp<int64_t>(r.apQueuePkts / 2, 16, 10000));
+                    staQd->SetMaxSize(QueueSize(QueueSizeUnit::PACKETS, newUpMax));
+                }
+
+                // 3. Apply measured RSSI (dBm) to 802.11 log-distance (with brief 35ms edge hold on roam)
+                auto applyRssi = [staMob](double rssiVal) {
+                    double effRssi = std::clamp(rssiVal, -92.0, -35.0);
+                    double distM = std::pow(10.0, std::max(0.0, (-30.6777 - effRssi) / 30.0));
+                    distM = std::clamp(distM, 1.0, 85.0);
+                    if (staMob)
+                    {
+                        staMob->SetPosition(Vector(distM, 0.0, 1.0));
+                    }
+                };
+
+                if (isRoamHold)
+                {
+                    applyRssi(-90.0);
+                    Simulator::Schedule(MilliSeconds(35), [applyRssi, r]() { applyRssi(r.rssiDbm); });
+                }
+                else
+                {
+                    applyRssi(r.rssiDbm);
+                }
+
+                // 4. Apply measured OBSS interference noise floor -> dynamic RxNoiseFigure (degrades SINR & MCS)
+                if (staPhy)
+                {
+                    double effNoiseDbm = r.rssiDbm - r.sinrDb;
+                    double extraInterferenceDb = std::clamp(effNoiseDbm - (-92.0), 0.0, 25.0);
+                    staPhy->SetRxNoiseFigure(7.0 + extraInterferenceDb);
+                }
+
+                // 5. Update competing background STA & neighboring OBSS AP traffic for CSMA/CA contention
+                double perStaMbps = std::max(0.1, r.busyLoad * 180.0 / std::max(1U, bgStas));
+                for (const auto& app : bgApps)
+                {
+                    app->SetAttribute("DataRate",
+                                      DataRateValue(DataRate(static_cast<uint64_t>(perStaMbps * 1e6))));
+                }
+                double perObssMbps = std::max(0.5, r.busyLoad * obssMbpsEach * 2.0);
+                for (const auto& app : obssApps)
+                {
+                    app->SetAttribute("DataRate",
+                                      DataRateValue(DataRate(static_cast<uint64_t>(perObssMbps * 1e6))));
+                }
+            });
+        }
     }
 
     if (!appMode && bulkSink)

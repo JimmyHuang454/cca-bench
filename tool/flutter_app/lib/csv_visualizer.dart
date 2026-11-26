@@ -39,6 +39,15 @@ class ParsedSlotRow {
 
   final String comment;
   final bool isEndRow;
+  // Wireless-native fields (populated for datasets/wireless/*.csv)
+  final String wirelessTech;
+  final String wirelessApId;
+  final int wirelessFreqMhz;
+  final double wirelessRssiDbm;
+  final double wirelessSinrDb;
+  final double wirelessBusyLoad;
+  final String wirelessEvent;
+  final String wirelessRawComment;
 
   const ParsedSlotRow({
     required this.rowIndex,
@@ -63,6 +72,14 @@ class ParsedSlotRow {
     required this.effectiveDownQueue,
     required this.comment,
     required this.isEndRow,
+    this.wirelessTech = '',
+    this.wirelessApId = '',
+    this.wirelessFreqMhz = 0,
+    this.wirelessRssiDbm = -65.0,
+    this.wirelessSinrDb = 25.0,
+    this.wirelessBusyLoad = 0.0,
+    this.wirelessEvent = '',
+    this.wirelessRawComment = '',
   });
 
   bool get hasDrop => isUpDrop || isDownDrop;
@@ -78,6 +95,7 @@ class ParsedSlotRow {
 }
 
 class ParsedLinesV2Summary {
+  final bool isWireless;
   final List<ParsedSlotRow> rows;
   final int durationMs;
   final double avgUpPktsPerMs;
@@ -92,8 +110,14 @@ class ParsedLinesV2Summary {
   final int downDropPackets;
   final int multiBatchRowCount;
   final int outageOrQueueRowCount;
+  // Wireless-specific summary fields
+  final double minRssiDbm;
+  final double maxRssiDbm;
+  final double avgBusyLoad;
+  final int handoverEventCount;
 
   const ParsedLinesV2Summary({
+    this.isWireless = false,
     required this.rows,
     required this.durationMs,
     required this.avgUpPktsPerMs,
@@ -108,6 +132,10 @@ class ParsedLinesV2Summary {
     required this.downDropPackets,
     required this.multiBatchRowCount,
     required this.outageOrQueueRowCount,
+    this.minRssiDbm = -65.0,
+    this.maxRssiDbm = -65.0,
+    this.avgBusyLoad = 0.0,
+    this.handoverEventCount = 0,
   });
 
   static List<String> _splitCsvLine(String line) {
@@ -170,6 +198,11 @@ class ParsedLinesV2Summary {
 
     final header =
         _splitCsvLine(rawLines.first).map((s) => s.trim().toLowerCase()).toList();
+    final isWirelessFormat =
+        header.contains('rssi_dbm') && header.contains('ap_id');
+    if (isWirelessFormat) {
+      return _parseWirelessFormat(header, rawLines);
+    }
     final tIdx = header.indexOf('time');
     final capIdx = header.indexOf('cap');
     final upCapIdx = header.indexOf('up_cap');
@@ -411,6 +444,142 @@ class ParsedLinesV2Summary {
       outageOrQueueRowCount: outageCount,
     );
   }
+
+  /// Parse pure Wireless Mobility CSV (`datasets/wireless/*.csv`) into the unified visualizer model
+  /// so scorecard, timeline chart, filter chips, and semantic badges work seamlessly for both formats!
+  static ParsedLinesV2Summary _parseWirelessFormat(
+    List<String> header,
+    List<String> rawLines,
+  ) {
+    final tIdx = header.indexOf('time');
+    final techIdx = header.indexOf('tech');
+    final apIdx = header.indexOf('ap_id');
+    final freqIdx = header.indexOf('freq_mhz');
+    final rssiIdx = header.indexOf('rssi_dbm');
+    final sinrIdx = header.indexOf('sinr_db');
+    final txIdx = header.indexOf('tx_phy_mbps');
+    final rxIdx = header.indexOf('rx_phy_mbps');
+    final busyIdx = header.indexOf('busy_load');
+    final qIdx = header.indexOf('ap_queue_pkts');
+    final evIdx = header.indexOf('event');
+    final cmtIdx = header.indexOf('comment');
+
+    String cell(List<String> f, int idx) =>
+        (idx >= 0 && idx < f.length) ? f[idx].trim() : '';
+
+    final parsedRows = <ParsedSlotRow>[];
+    var initQ = 600;
+    var upSum = 0.0;
+    var downSum = 0.0;
+    var busySum = 0.0;
+    var minRssi = double.infinity;
+    var maxRssi = -double.infinity;
+    var hoCount = 0;
+    var activeCount = 0;
+
+    for (var i = 1; i < rawLines.length; i++) {
+      final f = _splitCsvLine(rawLines[i]);
+      final t = int.tryParse(cell(f, tIdx)) ?? 0;
+      final tech = cell(f, techIdx);
+      final apId = cell(f, apIdx);
+      final freq = cell(f, freqIdx);
+      final rssi = cell(f, rssiIdx);
+      final rssiVal = double.tryParse(rssi);
+      final sinrVal = double.tryParse(cell(f, sinrIdx)) ?? 25.0;
+      final freqInt = int.tryParse(freq) ?? 0;
+      final txMbps = double.tryParse(cell(f, txIdx)) ?? 0.0;
+      final rxMbps = double.tryParse(cell(f, rxIdx)) ?? 0.0;
+      final busy = double.tryParse(cell(f, busyIdx)) ?? 0.0;
+      final apQ = int.tryParse(cell(f, qIdx)) ?? 0;
+      final ev = cell(f, evIdx);
+      final rawCmt = cell(f, cmtIdx);
+      final isEnd = (ev == 'END');
+
+      if (i == 1 && apQ > 0) initQ = apQ;
+      final upPkts = txMbps / 12.0;
+      final downPkts = rxMbps / 12.0;
+      if (!isEnd) {
+        upSum += upPkts;
+        downSum += downPkts;
+        busySum += busy;
+        if (rssiVal != null) {
+          minRssi = math.min(minRssi, rssiVal);
+          maxRssi = math.max(maxRssi, rssiVal);
+        }
+        if (ev.isNotEmpty) {
+          hoCount++;
+        }
+        activeCount++;
+      }
+
+      final synthComment =
+          'RADIO tech=$tech id=$apId freq=$freq rssi=$rssi busy=${busy.toStringAsFixed(2)}'
+          '${ev.isNotEmpty && !isEnd ? " event=$ev" : ""}'
+          '${rawCmt.isNotEmpty ? " | $rawCmt" : ""}';
+
+      final estAirDelay = (2.0 + busy * 12.0);
+      final isHardFlush = ev.contains('HARD_');
+
+      parsedRows.add(
+        ParsedSlotRow(
+          rowIndex: i,
+          timeMs: t,
+          batchIndexInMs: 1,
+          totalBatchesInMs: 1,
+          explicitUpCap: upPkts,
+          effectiveUpCap: upPkts,
+          explicitDownCap: downPkts,
+          effectiveDownCap: downPkts,
+          explicitUpDelay: isHardFlush ? -1.0 : estAirDelay,
+          effectiveUpDelay: estAirDelay,
+          upDelayDelta: 0.0,
+          isUpDrop: isHardFlush,
+          explicitDownDelay: isHardFlush ? -1.0 : estAirDelay,
+          effectiveDownDelay: estAirDelay,
+          downDelayDelta: 0.0,
+          isDownDrop: isHardFlush,
+          explicitUpQueue: apQ > 0 ? (apQ ~/ 2) : 0,
+          effectiveUpQueue: apQ > 0 ? (apQ ~/ 2) : 0,
+          explicitDownQueue: apQ,
+          effectiveDownQueue: apQ,
+          comment: synthComment,
+          isEndRow: isEnd,
+          wirelessTech: tech,
+          wirelessApId: apId,
+          wirelessFreqMhz: freqInt,
+          wirelessRssiDbm: rssiVal ?? -65.0,
+          wirelessSinrDb: sinrVal,
+          wirelessBusyLoad: busy,
+          wirelessEvent: ev,
+          wirelessRawComment: rawCmt,
+        ),
+      );
+    }
+
+    final durMs = parsedRows.isNotEmpty ? parsedRows.last.timeMs : 0;
+    final n = math.max(activeCount, 1);
+    return ParsedLinesV2Summary(
+      isWireless: true,
+      rows: parsedRows,
+      durationMs: durMs,
+      avgUpPktsPerMs: upSum / n,
+      avgDownPktsPerMs: downSum / n,
+      minUpDelayMs: 2.0,
+      maxUpDelayMs: 12.0,
+      minDownDelayMs: 2.0,
+      maxDownDelayMs: 12.0,
+      initialUpQueuePkts: initQ ~/ 2,
+      initialDownQueuePkts: initQ,
+      upDropPackets: 0,
+      downDropPackets: 0,
+      multiBatchRowCount: 0,
+      outageOrQueueRowCount: parsedRows.where((r) => r.hasQueueChange).length,
+      minRssiDbm: minRssi.isFinite ? minRssi : -65.0,
+      maxRssiDbm: maxRssi.isFinite ? maxRssi : -65.0,
+      avgBusyLoad: busySum / n,
+      handoverEventCount: hoCount,
+    );
+  }
 }
 
 class LinesV2VisualInspector extends StatefulWidget {
@@ -555,7 +724,8 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
         if (_showRawCsv)
           _buildRawCsvView(scheme)
         else
-          _buildSemanticSlotTable(filteredRows, scheme),
+          _buildSemanticSlotTable(filteredRows, scheme,
+              isWireless: summary.isWireless),
       ],
     );
   }
@@ -618,57 +788,113 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
     final downMbps = s.avgDownPktsPerMs * 12.0;
     final baseRtt = s.minUpDelayMs + s.minDownDelayMs;
 
-    final cards = [
-      _scoreTile(
-        title: t('上行平均发包容量 (up_cap)', 'Avg Uplink Capacity'),
-        primary: '${s.avgUpPktsPerMs.toStringAsFixed(2)} ${t("包/ms", "pkts/ms")}',
-        secondary: '≈ ${upMbps.toStringAsFixed(1)} Mbps (1500B/pkt)',
-        color: const Color(0xFF14B8A6),
-        icon: Icons.north_east_rounded,
-      ),
-      _scoreTile(
-        title: t('下行平均发包容量 (down_cap)', 'Avg Downlink Capacity'),
-        primary:
-            '${s.avgDownPktsPerMs.toStringAsFixed(2)} ${t("包/ms", "pkts/ms")}',
-        secondary: '≈ ${downMbps.toStringAsFixed(1)} Mbps (1500B/pkt)',
-        color: const Color(0xFF3B82F6),
-        icon: Icons.south_west_rounded,
-      ),
-      _scoreTile(
-        title: t('单向延迟范围 (上 / 下)', 'One-Way Delay Range (Up / Down)'),
-        primary:
-            '↑${_fmtNum(s.minUpDelayMs)}~${_fmtNum(s.maxUpDelayMs)}ms  ↓${_fmtNum(s.minDownDelayMs)}~${_fmtNum(s.maxDownDelayMs)}ms',
-        secondary: '${t("最小基础 RTT", "Min Base RTT")}: ${_fmtNum(baseRtt)} ms',
-        color: const Color(0xFFF59E0B),
-        icon: Icons.timelapse_rounded,
-      ),
-      _scoreTile(
-        title: t('瓶颈缓冲区容量 (queue)', 'Bottleneck Buffer (queue)'),
-        primary:
-            '↑${s.initialUpQueuePkts} ${t("包", "pkts")} / ↓${s.initialDownQueuePkts} ${t("包", "pkts")}',
-        secondary:
-            '≈ ${_fmtQueueBytes(s.initialUpQueuePkts)} / ${_fmtQueueBytes(s.initialDownQueuePkts)}',
-        color: const Color(0xFF8B5CF6),
-        icon: Icons.storage_rounded,
-      ),
-      _scoreTile(
-        title: t('非拥塞物理丢包槽位 (delay=-1)', 'Physical Channel Drop Slots (-1)'),
-        primary:
-            '↑${s.upDropPackets} ${t("包", "pkts")}  •  ↓${s.downDropPackets} ${t("包", "pkts")}',
-        secondary: t('已剥离满载队列尾丢弃，仅记真信道丢包',
-            'Excludes buffer overflow drops'),
-        color: const Color(0xFFEF4444),
-        icon: Icons.warning_amber_rounded,
-      ),
-      _scoreTile(
-        title: t('轨迹总时长与槽位行数', 'Trace Duration & Slot Rows'),
-        primary: '${(s.durationMs / 1000.0).toStringAsFixed(1)} s (${s.durationMs} ms)',
-        secondary:
-            '${s.rows.length} ${t("行槽位事件", "slot rows")} • ${s.multiBatchRowCount} ${t("行微突发/重传", "micro-bursts")}',
-        color: const Color(0xFF10B981),
-        icon: Icons.timeline_rounded,
-      ),
-    ];
+    final cards = s.isWireless
+        ? [
+            _scoreTile(
+              title: t('信号强度范围 (RSSI / RSRP)', 'Signal Range (RSSI / RSRP)'),
+              primary:
+                  '${s.minRssiDbm.toStringAsFixed(0)} ~ ${s.maxRssiDbm.toStringAsFixed(0)} dBm',
+              secondary: t('用于 ns-3 对数距离衰减与速率自适应',
+                  'Drives ns-3 log-distance & MCS adaptation'),
+              color: const Color(0xFF10B981),
+              icon: Icons.signal_cellular_alt_rounded,
+            ),
+            _scoreTile(
+              title: t('平均物理协商速率 (Tx / Rx PHY)', 'Avg PHY Link Speed'),
+              primary:
+                  '↑${upMbps.toStringAsFixed(0)} / ↓${downMbps.toStringAsFixed(0)} Mbps',
+              secondary: t('无线空口协商速率 (非有线容量)',
+                  'Air PHY rate (not wired bottleneck cap)'),
+              color: const Color(0xFF3B82F6),
+              icon: Icons.wifi_tethering_rounded,
+            ),
+            _scoreTile(
+              title: t('空口平均忙占率 (busy_load)', 'Avg Air Busy Load'),
+              primary: '${(s.avgBusyLoad * 100.0).toStringAsFixed(1)} %',
+              secondary: t('驱动 ns-3 多 STA CSMA/CA 背景竞争',
+                  'Drives ns-3 multi-STA contention'),
+              color: const Color(0xFFF59E0B),
+              icon: Icons.groups_rounded,
+            ),
+            _scoreTile(
+              title: t('AP / 基站独立队列 (ap_queue)', 'AP / Cell Queue Capacity'),
+              primary: '${s.initialDownQueuePkts} ${t("包", "pkts")}',
+              secondary:
+                  '≈ ${_fmtQueueBytes(s.initialDownQueuePkts)} • ${t("切换时自动换队列", "resizes on roam")}',
+              color: const Color(0xFF8B5CF6),
+              icon: Icons.storage_rounded,
+            ),
+            _scoreTile(
+              title: t('漫游与切换事件 (event)', 'Roam & Handover Events'),
+              primary: '${s.handoverEventCount} ${t("次", "events")}',
+              secondary: t('含 ROAM_HOLD / SOFT_HO / HARD_HO_FLUSH',
+                  'Includes ROAM_HOLD / SOFT_HO / HARD_HO_FLUSH'),
+              color: const Color(0xFFEF4444),
+              icon: Icons.cell_tower_rounded,
+            ),
+            _scoreTile(
+              title: t('无线轨迹时长与采样行', 'Wireless Trace Duration'),
+              primary:
+                  '${(s.durationMs / 1000.0).toStringAsFixed(1)} s (${s.durationMs} ms)',
+              secondary:
+                  '${s.rows.length} ${t("行无线状态变化", "radio state rows")} • ${t("无有线延迟耦合", "decoupled from WAN")}',
+              color: const Color(0xFF14B8A6),
+              icon: Icons.timeline_rounded,
+            ),
+          ]
+        : [
+            _scoreTile(
+              title: t('上行平均发包容量 (up_cap)', 'Avg Uplink Capacity'),
+              primary:
+                  '${s.avgUpPktsPerMs.toStringAsFixed(2)} ${t("包/ms", "pkts/ms")}',
+              secondary: '≈ ${upMbps.toStringAsFixed(1)} Mbps (1500B/pkt)',
+              color: const Color(0xFF14B8A6),
+              icon: Icons.north_east_rounded,
+            ),
+            _scoreTile(
+              title: t('下行平均发包容量 (down_cap)', 'Avg Downlink Capacity'),
+              primary:
+                  '${s.avgDownPktsPerMs.toStringAsFixed(2)} ${t("包/ms", "pkts/ms")}',
+              secondary: '≈ ${downMbps.toStringAsFixed(1)} Mbps (1500B/pkt)',
+              color: const Color(0xFF3B82F6),
+              icon: Icons.south_west_rounded,
+            ),
+            _scoreTile(
+              title: t('单向延迟范围 (上 / 下)', 'One-Way Delay Range (Up / Down)'),
+              primary:
+                  '↑${_fmtNum(s.minUpDelayMs)}~${_fmtNum(s.maxUpDelayMs)}ms  ↓${_fmtNum(s.minDownDelayMs)}~${_fmtNum(s.maxDownDelayMs)}ms',
+              secondary: '${t("最小基础 RTT", "Min Base RTT")}: ${_fmtNum(baseRtt)} ms',
+              color: const Color(0xFFF59E0B),
+              icon: Icons.timelapse_rounded,
+            ),
+            _scoreTile(
+              title: t('瓶颈缓冲区容量 (queue)', 'Bottleneck Buffer (queue)'),
+              primary:
+                  '↑${s.initialUpQueuePkts} ${t("包", "pkts")} / ↓${s.initialDownQueuePkts} ${t("包", "pkts")}',
+              secondary:
+                  '≈ ${_fmtQueueBytes(s.initialUpQueuePkts)} / ${_fmtQueueBytes(s.initialDownQueuePkts)}',
+              color: const Color(0xFF8B5CF6),
+              icon: Icons.storage_rounded,
+            ),
+            _scoreTile(
+              title: t('非拥塞物理丢包槽位 (delay=-1)', 'Physical Channel Drop Slots (-1)'),
+              primary:
+                  '↑${s.upDropPackets} ${t("包", "pkts")}  •  ↓${s.downDropPackets} ${t("包", "pkts")}',
+              secondary: t('已剥离满载队列尾丢弃，仅记真信道丢包',
+                  'Excludes buffer overflow drops'),
+              color: const Color(0xFFEF4444),
+              icon: Icons.warning_amber_rounded,
+            ),
+            _scoreTile(
+              title: t('轨迹总时长与槽位行数', 'Trace Duration & Slot Rows'),
+              primary:
+                  '${(s.durationMs / 1000.0).toStringAsFixed(1)} s (${s.durationMs} ms)',
+              secondary:
+                  '${s.rows.length} ${t("行槽位事件", "slot rows")} • ${s.multiBatchRowCount} ${t("行微突发/重传", "micro-bursts")}',
+              color: const Color(0xFF10B981),
+              icon: Icons.timeline_rounded,
+            ),
+          ];
 
     return LayoutBuilder(
       builder: (context, box) {
@@ -760,22 +986,40 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            primary,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 15.5,
-              fontWeight: FontWeight.w800,
-              color: color,
+          SizedBox(
+            height: 22,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  primary,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: color,
+                  ),
+                ),
+              ),
             ),
           ),
-          const SizedBox(height: 3),
-          Text(
-            secondary,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11,
-              color: scheme.onSurface.withValues(alpha: 0.58),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 28,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Text(
+                secondary,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.25,
+                  color: scheme.onSurface.withValues(alpha: 0.58),
+                ),
+              ),
             ),
           ),
         ],
@@ -811,10 +1055,15 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
             runSpacing: 6,
             children: [
               Text(
-                t(
-                  '轨迹物理时间轴总览 (容量包络 • 单向延迟 • 红点 = delay=-1 丢包)',
-                  'Trace Timeline Overview (Capacity • Delay • Red Dots = delay=-1 Drops)',
-                ),
+                summary.isWireless
+                    ? t(
+                        '无线移动轨迹总览 (PHY 速率包络 • 空口争用估计 • 红点 = 硬切换清空队列)',
+                        'Wireless Trace Overview (PHY Rate • Air Contention • Red = Hard Handover)',
+                      )
+                    : t(
+                        '轨迹物理时间轴总览 (容量包络 • 单向延迟 • 红点 = delay=-1 丢包)',
+                        'Trace Timeline Overview (Capacity • Delay • Red Dots = delay=-1 Drops)',
+                      ),
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600,
@@ -824,15 +1073,27 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
               Wrap(
                 spacing: 12,
                 runSpacing: 4,
-                children: [
-                  _miniLegend(const Color(0xFF14B8A6), t('上行包/ms', 'Up pkts')),
-                  _miniLegend(
-                      const Color(0xFF3B82F6), t('下行包/ms', 'Down pkts')),
-                  _miniLegend(
-                      const Color(0xFFF59E0B), t('上行延迟', 'Up Delay')),
-                  _miniLegend(
-                      const Color(0xFFEF4444), t('丢包(-1)', 'Drop(-1)')),
-                ],
+                children: summary.isWireless
+                    ? [
+                        _miniLegend(
+                            const Color(0xFF14B8A6), t('Tx PHY', 'Tx PHY')),
+                        _miniLegend(
+                            const Color(0xFF3B82F6), t('Rx PHY', 'Rx PHY')),
+                        _miniLegend(
+                            const Color(0xFFF59E0B), t('空口抖动', 'Air Load')),
+                        _miniLegend(
+                            const Color(0xFFEF4444), t('硬切换', 'Hard HO')),
+                      ]
+                    : [
+                        _miniLegend(
+                            const Color(0xFF14B8A6), t('上行包/ms', 'Up pkts')),
+                        _miniLegend(const Color(0xFF3B82F6),
+                            t('下行包/ms', 'Down pkts')),
+                        _miniLegend(
+                            const Color(0xFFF59E0B), t('上行延迟', 'Up Delay')),
+                        _miniLegend(
+                            const Color(0xFFEF4444), t('丢包(-1)', 'Drop(-1)')),
+                      ],
               ),
             ],
           ),
@@ -897,8 +1158,9 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
 
   Widget _buildSemanticSlotTable(
     List<ParsedSlotRow> rows,
-    ColorScheme scheme,
-  ) {
+    ColorScheme scheme, {
+    bool isWireless = false,
+  }) {
     if (rows.isEmpty) {
       return Container(
         padding: const EdgeInsets.all(28),
@@ -914,87 +1176,305 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
       );
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: widget.isDark
-            ? const Color(0xFF0B1120)
-            : const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: widget.isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : const Color(0xFFE2E8F0),
-        ),
-      ),
-      child: Column(
-        children: [
-          // Table Header
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(11)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: Text(
-                    t('时刻 (time)', 'Time (ms)'),
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                Expanded(
-                  flex: 4,
-                  child: Text(
-                    t('上行槽位 (TCP 数据方向)', 'Uplink Slot (TCP Data)'),
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                Expanded(
-                  flex: 4,
-                  child: Text(
-                    t('下行槽位 (TCP ACK 方向)', 'Downlink Slot (TCP ACK)'),
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                Expanded(
-                  flex: 3,
-                  child: Text(
-                    t('瓶颈队列 (上 / 下)', 'Queue (Up / Down)'),
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                Expanded(
-                  flex: 4,
-                  child: Text(
-                    t('物理语义 / 事件标签', 'Physical Semantics / Comment'),
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ],
+    return LayoutBuilder(
+      builder: (context, box) {
+        final tableWidth = math.max(box.maxWidth, 640.0);
+        return Container(
+          decoration: BoxDecoration(
+            color: widget.isDark
+                ? const Color(0xFF0B1120)
+                : const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: widget.isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : const Color(0xFFE2E8F0),
             ),
           ),
-          const Divider(height: 1, thickness: 1),
-          // Scrollable Virtualized Rows
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 400),
-            child: ListView.separated(
-              shrinkWrap: true,
-              itemCount: rows.length,
-              separatorBuilder: (context, index) => Divider(
-                height: 1,
-                thickness: 1,
-                color: scheme.outline.withValues(alpha: 0.1),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: tableWidth,
+                child: Column(
+                  children: [
+                    // Table Header
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest
+                            .withValues(alpha: 0.45),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: Text(
+                              t('时刻 (time)', 'Time (ms)'),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 4,
+                            child: Text(
+                              isWireless
+                                  ? t('信号 (RSSI / SINR)', 'Signal (RSSI / SINR)')
+                                  : t('上行槽位 (TCP 数据方向)',
+                                      'Uplink Slot (TCP Data)'),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 4,
+                            child: Text(
+                              isWireless
+                                  ? t('忙占率 (busy_load) & PHY',
+                                      'Busy Load & PHY Rate')
+                                  : t('下行槽位 (TCP ACK 方向)',
+                                      'Downlink Slot (TCP ACK)'),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              isWireless
+                                  ? t('AP / 基站队列', 'AP / Cell Queue')
+                                  : t('瓶颈队列 (上 / 下)', 'Queue (Up / Down)'),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 4,
+                            child: Text(
+                              isWireless
+                                  ? t('接入点 / 漫游事件', 'AP / Roam Event')
+                                  : t('物理语义 / 事件标签',
+                                      'Physical Semantics / Comment'),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1, thickness: 1),
+                    // Scrollable Virtualized Rows
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 400),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: rows.length,
+                        separatorBuilder: (context, index) => Divider(
+                          height: 1,
+                          thickness: 1,
+                          color: scheme.outline.withValues(alpha: 0.1),
+                        ),
+                        itemBuilder: (context, idx) => isWireless
+                            ? _buildWirelessTableRow(rows[idx], scheme)
+                            : _buildSlotTableRow(rows[idx], scheme),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              itemBuilder: (context, idx) =>
-                  _buildSlotTableRow(rows[idx], scheme),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildWirelessTableRow(ParsedSlotRow r, ColorScheme scheme) {
+    final busyPct = (r.wirelessBusyLoad * 100.0).round();
+    final busyColor = busyPct >= 55
+        ? const Color(0xFFEF4444)
+        : (busyPct >= 25 ? const Color(0xFFF59E0B) : const Color(0xFF10B981));
+    final rssiColor = r.wirelessRssiDbm >= -65
+        ? const Color(0xFF10B981)
+        : (r.wirelessRssiDbm >= -78
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFFEF4444));
+    final hasEvent = r.wirelessEvent.isNotEmpty && !r.isEndRow;
+    Color? rowBg;
+    if (r.wirelessEvent.contains('HARD_')) {
+      rowBg = const Color(0xFFEF4444).withValues(alpha: 0.10);
+    } else if (hasEvent) {
+      rowBg = const Color(0xFF8B5CF6).withValues(alpha: 0.08);
+    } else if (busyPct >= 55) {
+      rowBg = const Color(0xFFF59E0B).withValues(alpha: 0.07);
+    }
+
+    final txMbps = (r.effectiveUpCap * 12.0).round();
+    final rxMbps = (r.effectiveDownCap * 12.0).round();
+
+    return Container(
+      color: rowBg,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      child: Row(
+        children: [
+          // 1. Time
+          Expanded(
+            flex: 2,
+            child: Text(
+              '${r.timeMs} ms',
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          // 2. Signal (RSSI / SINR)
+          Expanded(
+            flex: 4,
+            child: r.isEndRow
+                ? Text('END',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurface.withValues(alpha: 0.5)))
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${r.wirelessRssiDbm.toStringAsFixed(0)} dBm',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: rssiColor,
+                        ),
+                      ),
+                      Text(
+                        'SINR ${r.wirelessSinrDb.toStringAsFixed(0)} dB • ${r.wirelessTech} ${r.wirelessFreqMhz > 0 ? "${r.wirelessFreqMhz}MHz" : ""}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurface.withValues(alpha: 0.6),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+          // 3. Busy Load & PHY Rate
+          Expanded(
+            flex: 4,
+            child: r.isEndRow
+                ? const SizedBox.shrink()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: busyColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'busy $busyPct%',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: busyColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '↑$txMbps / ↓$rxMbps Mbps',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurface.withValues(alpha: 0.65),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+          // 4. AP / Cell Queue
+          Expanded(
+            flex: 3,
+            child: r.isEndRow
+                ? const SizedBox.shrink()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${r.effectiveDownQueue} ${t("包", "pkts")}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '≈ ${_fmtQueueBytes(r.effectiveDownQueue)}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurface.withValues(alpha: 0.55),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+          // 5. AP ID / Roam Event / Comment
+          Expanded(
+            flex: 4,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (r.wirelessApId.isNotEmpty)
+                      Text(
+                        r.wirelessApId,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    if (hasEvent)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: (r.wirelessEvent.contains('HARD_')
+                                  ? const Color(0xFFEF4444)
+                                  : const Color(0xFF8B5CF6))
+                              .withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          r.wirelessEvent,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: r.wirelessEvent.contains('HARD_')
+                                ? const Color(0xFFEF4444)
+                                : const Color(0xFF8B5CF6),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (r.wirelessRawComment.isNotEmpty)
+                  Text(
+                    r.wirelessRawComment,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: scheme.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+              ],
             ),
           ),
         ],
@@ -1288,6 +1768,47 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
     if (r.rowIndex == 1) {
       badges.add(_miniBadge(
           t('初始化', 'INIT'), const Color(0xFF10B981)));
+    }
+    if (r.comment.contains('RADIO ')) {
+      String? tech;
+      String? freq;
+      String? rssi;
+      String? busy;
+      String? event;
+      for (final tok in r.comment.split(RegExp(r'\s+'))) {
+        if (tok.startsWith('tech=')) tech = tok.substring(5);
+        if (tok.startsWith('freq=')) freq = tok.substring(5);
+        if (tok.startsWith('rssi=')) rssi = tok.substring(5);
+        if (tok.startsWith('busy=')) busy = tok.substring(5);
+        if (tok.startsWith('event=')) event = tok.substring(6);
+      }
+      if (tech != null && rssi != null) {
+        final bandStr = (tech == 'WIFI' && freq != null)
+            ? ((int.tryParse(freq) ?? 5180) >= 4900 ? ' 5G' : ' 2.4G')
+            : '';
+        badges.add(_miniBadge(
+          '$tech$bandStr ${rssi}dBm',
+          const Color(0xFF0EA5E9),
+        ));
+      }
+      if (busy != null) {
+        final pct = ((double.tryParse(busy) ?? 0.0) * 100).round();
+        badges.add(_miniBadge(
+          t('空口忙 $pct%', 'Busy $pct%'),
+          pct >= 45 ? const Color(0xFFF59E0B) : const Color(0xFF14B8A6),
+        ));
+      }
+      if (event != null) {
+        final label = event.contains('HARD_')
+            ? t('跨网硬切换(清空队列)', 'HARD HO (FLUSH Q=0)')
+            : (event.contains('BAND_STEER')
+                ? t('5G/2.4G双频漫游(换队列)', 'BAND STEER (Q RESIZE)')
+                : t('同网软切换(缓存迁移)', 'SOFT HO (HOLD Q)'));
+        badges.add(_miniBadge(
+          label,
+          const Color(0xFFEC4899),
+        ));
+      }
     }
     if (r.hasDrop) {
       badges.add(_miniBadge(

@@ -1,0 +1,92 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pslate}{RGB}{88,98,110}
+\definecolor{bglight}{RGB}{248,250,252}
+
+\tikzset{
+  >={Stealth[length=6pt,width=4pt]},
+  hostcard/.style={draw=pnavy!75,fill=bglight,rounded corners=5pt,line width=0.9pt},
+  inbox/.style={draw=pslate!65,fill=white,rounded corners=3pt,line width=0.7pt,align=center,font=\scriptsize,inner sep=4pt},
+  gatebox/.style={draw=#1!85!black,fill=#1!10,rounded corners=3.5pt,line width=0.85pt,align=center,font=\scriptsize,inner sep=4pt},
+  csvpill/.style={draw=pamber!85!black,fill=pamber!14,rounded corners=3.5pt,line width=0.8pt,align=center,font=\scriptsize,text=pamber!90!black,inner sep=4pt},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % 顶部总标题
+  \node[font=\normalsize\bfseries,text=pnavy] at (8.9, 6.45) {ns-3 全双工 \texttt{Lines} 轨迹重放引擎内部架构};
+
+  % ====== 1. 左侧节点：Client 端主机 ======
+  \draw[hostcard] (0.0, 0.50) rectangle (3.1, 5.80);
+  \fill[pnavy!12,rounded corners=4pt] (0.04, 5.18) rectangle (3.06, 5.76);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (1.55, 5.47) {Client 端主机};
+
+  \node[inbox,minimum width=2.55cm,minimum height=1.22cm] at (1.55, 4.25) {\textbf{ns-3 TCP 协议栈}\\{\tiny \texttt{CUBIC / BBR / Copa / Vegas}}\\{\tiny 满 \texttt{SndBuf} 时 OS 阻塞反压}};
+  \node[inbox,minimum width=2.55cm,minimum height=1.22cm] at (1.55, 1.45) {\textbf{网卡与 TCP 收包}\\{\tiny 千兆口 1\,Gbps（83 包/ms）}\\{\tiny 实时统计延迟与吞吐}};
+
+  % ====== 2. 中间：高速无损载体链路 + 双向 LinesLinkGate ======
+  \draw[draw=pnavy!60,fill=pnavy!3,dashed,rounded corners=5pt,line width=0.85pt] (4.0, 0.35) rectangle (13.8, 5.95);
+  \fill[pnavy!10,rounded corners=3.5pt] (4.05, 5.38) rectangle (13.75, 5.90);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (8.9, 5.64) {高速无损载体链路（10\,Gbps / 0\,ms）+ 双向独立 \texttt{LinesLinkGate}};
+
+  % 上行通道 (U)
+  \node[gatebox=pblue,minimum width=3.55cm,minimum height=1.32cm] (u1) at (6.05, 4.25) {
+    \textbf{上行 \texttt{Gate\_U}：配额与队列}\\
+    {\tiny 1\,ms 重置 \texttt{budget=speed} $\cdot$ 缩容/清队}\\
+    {\tiny 空队直通 / 超限入队 / 满队或 \texttt{0} 丢}
+  };
+  \node[gatebox=pblue,minimum width=3.65cm,minimum height=1.32cm] (u2) at (11.70, 4.25) {
+    \textbf{上行信道：逐包延迟调度}\\
+    {\tiny \texttt{Simulator::Schedule(delay\_ms)}}\\
+    {\tiny \texttt{delay=-1} 丢弃 $\cdot$ FIFO 保序交付}
+  };
+
+  % 中央 CSV 加载器横条
+  \node[csvpill,minimum width=8.6cm] (csv) at (8.88, 2.85) {\textbf{6 列 \texttt{Lines} CSV 轨迹加载器}（按 \texttt{dir = U / D / B} 分发，支持多跳级联）};
+  \draw[->,thick,pamber!85!black,dashed] (6.05, 3.16) -- (u1.south);
+  \draw[->,thick,pamber!85!black,dashed] (11.70, 2.54) -- (11.70, 2.13);
+
+  % 下行通道 (D)
+  \node[gatebox=pteal,minimum width=3.65cm,minimum height=1.32cm] (d1) at (11.70, 1.45) {
+    \textbf{下行 \texttt{Gate\_D}：配额与队列}\\
+    {\tiny 独立控制下行数据与反向 ACK}\\
+    {\tiny 支持 Shaper / Policer / Hold / Flush}
+  };
+  \node[gatebox=pteal,minimum width=3.55cm,minimum height=1.32cm] (d2) at (6.05, 1.45) {
+    \textbf{下行信道：逐包延迟调度}\\
+    {\tiny \texttt{Simulator::Schedule(delay\_ms)}}\\
+    {\tiny 还原不对称时延与单包微卡顿}
+  };
+
+  % ====== 3. 右侧节点：Server 端主机 ======
+  \draw[hostcard] (14.7, 0.50) rectangle (17.8, 5.80);
+  \fill[pnavy!12,rounded corners=4pt] (14.74, 5.18) rectangle (17.76, 5.76);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (16.25, 5.47) {Server 端主机};
+
+  \node[inbox,minimum width=2.55cm,minimum height=1.22cm] at (16.25, 4.25) {\textbf{数据包接收与 ACK}\\{\tiny 交付 \texttt{m\_dev->Receive(p)}}\\{\tiny 四维指标与序列导出}};
+  \node[inbox,minimum width=2.55cm,minimum height=1.22cm] at (16.25, 1.45) {\textbf{下行发流 / 应答}\\{\tiny 千兆口 1\,Gbps 反向发送}\\{\tiny 评估全双工相互干扰}};
+
+  % ====== 4. 上下行数据流箭头 ======
+  % 上行 (U): 左 -> 右
+  \draw[->,line width=1.9pt,pblue!85!black] (3.1, 4.25) -- (u1.west);
+  \draw[->,line width=1.9pt,pblue!85!black] (u1.east) -- (u2.west);
+  \draw[->,line width=1.9pt,pblue!85!black] (u2.east) -- (14.7, 4.25);
+
+  % 下行 (D): 右 -> 左
+  \draw[->,line width=1.9pt,pteal!85!black] (14.7, 1.45) -- (d1.east);
+  \draw[->,line width=1.9pt,pteal!85!black] (d1.west) -- (d2.east);
+  \draw[->,line width=1.9pt,pteal!85!black] (d2.west) -- (3.1, 1.45);
+
+\end{tikzpicture}
+\end{document}

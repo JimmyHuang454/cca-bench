@@ -283,16 +283,41 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   String _bridgeInitError = '';
   List<MapEntry<String, String>> _interfaces = [];
   String _selectedBindIp = '';
-  String _selectedPresetTag = '5G_SA_outdoor';
+  String _selectedPresetTag = 'WiFi_room_walk';
+  /// 'wireless' (datasets/wireless/) | 'wired' (datasets/wired/)
+  String _selectedCaptureMode = 'wireless';
   String _lastRadioKpi = '';
+
+  // Live parsed wireless radio telemetry (used when _selectedCaptureMode == 'wireless')
+  bool _hasLiveRadioSample = false;
+  String _liveTech = '--';
+  String _liveSsid = '';
+  String _liveApId = '--';
+  int _liveFreqMhz = 0;
+  double _liveRssiDbm = -65.0;
+  double _liveRsrqDb = -3.0;
+  double _liveSinrDb = 25.0;
+  double _liveTxPhyMbps = 0.0;
+  double _liveRxPhyMbps = 0.0;
+  int _liveObssCount = 0;
+  int _liveQbssUtilPct = -1;
+  int _liveHandoverCount = 0;
 
   Timer? _pollTimer;
   Timer? _saveDebounce;
   LiveTelemetryModel _telemetry = const LiveTelemetryModel();
+  String _pendingCsvText = '';
+  String _pendingCategory = 'wireless';
+  String _uploadedServerPath = '';
+  String _uploadError = '';
+  bool _isUploading = false;
   final List<double> _upRateHistory = [];
   final List<double> _downRateHistory = [];
   final List<double> _rttHistory = [];
   final List<double> _baseRttHistory = [];
+  final List<double> _rssiHistory = [];
+  final List<double> _phyMbpsHistory = [];
+  final List<double> _busyLoadHistory = [];
   final List<String> _eventLogs = [];
 
   I18n get i18n => I18n(widget.effectiveLang);
@@ -341,6 +366,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     _maxRateMbpsCtrl.text = p.maxRateMbps;
     _selectedBindIp = p.bindIp;
     _selectedPresetTag = p.presetTag;
+    _selectedCaptureMode = p.captureMode == 'wired' ? 'wired' : 'wireless';
   }
 
   void _schedulePersistFormPrefs() {
@@ -361,6 +387,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
         maxRateMbps: _maxRateMbpsCtrl.text.trim(),
         bindIp: _selectedBindIp,
         presetTag: _selectedPresetTag,
+        captureMode: _selectedCaptureMode,
       ),
     );
   }
@@ -403,14 +430,64 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     }
   }
 
+  void _parseRadioSampleIntoState(String kpi) {
+    final kv = <String, String>{};
+    for (final token in kpi.split(RegExp(r'\s+'))) {
+      final eq = token.indexOf('=');
+      if (eq > 0 && eq < token.length - 1) {
+        kv[token.substring(0, eq)] = token.substring(eq + 1);
+      }
+    }
+    if (kv.isEmpty) return;
+
+    final newTech = kv['tech'] ?? _liveTech;
+    final newSsid = kv['ssid'] ?? '';
+    final newApId = kv['id'] ?? _liveApId;
+    final newFreq = int.tryParse(kv['freq'] ?? '') ?? _liveFreqMhz;
+    final newRssi = double.tryParse(kv['rssi'] ?? '') ?? _liveRssiDbm;
+    final newRsrq = double.tryParse(kv['rsrq'] ?? '') ?? _liveRsrqDb;
+    final newSinr = double.tryParse(kv['sinr'] ?? '') ?? _liveSinrDb;
+    final newTx = double.tryParse(kv['tx_mbps'] ?? '') ?? _liveTxPhyMbps;
+    final newRx = double.tryParse(kv['rx_mbps'] ?? '') ?? _liveRxPhyMbps;
+    final newObss = int.tryParse(kv['obss'] ?? '') ?? 0;
+    final newQbss = int.tryParse(kv['qbss'] ?? '') ?? -1;
+
+    final switched = _hasLiveRadioSample &&
+        ((newApId != _liveApId && newApId.isNotEmpty) ||
+            (newTech != _liveTech && newTech.isNotEmpty));
+
+    _hasLiveRadioSample = true;
+    _liveTech = newTech;
+    _liveSsid = newSsid;
+    _liveApId = newApId;
+    _liveFreqMhz = newFreq;
+    _liveRssiDbm = newRssi;
+    _liveRsrqDb = newRsrq;
+    _liveSinrDb = newSinr;
+    _liveTxPhyMbps = newTx;
+    _liveRxPhyMbps = newRx;
+    _liveObssCount = newObss;
+    _liveQbssUtilPct = newQbss;
+    if (switched) {
+      _liveHandoverCount++;
+    }
+  }
+
   Future<void> _pollAndroidRadioKpi() async {
     if (!Platform.isAndroid) return;
     try {
       final kpi = await _platformKpiChannel.invokeMethod<String>('getRadioKpi');
-      if (kpi != null && kpi.isNotEmpty && kpi != _lastRadioKpi) {
-        _lastRadioKpi = kpi;
-        _bridge?.pushNote(kpi);
-        _appendEventLog('RADIO', kpi);
+      if (kpi != null && kpi.isNotEmpty) {
+        final isWirelessMode = _selectedCaptureMode == 'wireless';
+        final changed = kpi != _lastRadioKpi;
+        _parseRadioSampleIntoState(kpi);
+        if (isWirelessMode || changed) {
+          _bridge?.pushNote(kpi);
+        }
+        if (changed) {
+          _lastRadioKpi = kpi;
+          _appendEventLog('RADIO', kpi);
+        }
       }
     } catch (_) {}
   }
@@ -425,6 +502,40 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     });
   }
 
+  static String _fmtMsCompact(double v) {
+    final rounded = (v * 10.0).round() / 10.0;
+    if ((rounded - rounded.roundToDouble()).abs() < 1e-6) {
+      return rounded.round().toString();
+    }
+    return rounded.toStringAsFixed(1);
+  }
+
+  static String _fmtRttBreakdown(double baseMs, double totalMs) {
+    final b = (baseMs.clamp(0.0, 9999.0) * 10.0).round() / 10.0;
+    final t = (math.max(totalMs, baseMs).clamp(0.0, 9999.0) * 10.0).round() / 10.0;
+    final j = ((t - b).clamp(0.0, 9999.0) * 10.0).round() / 10.0;
+    return '${_fmtMsCompact(b)}+${_fmtMsCompact(j)}=${_fmtMsCompact(b + j)}ms';
+  }
+
+  double _estimateLiveBusyLoadPct(double jitterMs) {
+    final jitterLoad = (jitterMs / 25.0).clamp(0.0, 0.85);
+    double busy;
+    if (_liveTech == 'LTE' || _liveTech == 'NR') {
+      final rsrqLoad =
+          ((_liveRsrqDb.abs() - 4.0).clamp(0.0, 16.0) / 16.0).clamp(0.0, 0.85);
+      busy = 0.5 * rsrqLoad + 0.5 * jitterLoad;
+    } else {
+      final obssFloor = (math.min(_liveObssCount, 12) * 0.025).clamp(0.0, 0.30);
+      if (_liveQbssUtilPct >= 0) {
+        final qbssLoad = (_liveQbssUtilPct / 100.0).clamp(0.0, 0.90);
+        busy = math.max(0.6 * qbssLoad + 0.4 * jitterLoad, obssFloor);
+      } else {
+        busy = math.max(jitterLoad, obssFloor);
+      }
+    }
+    return busy.clamp(0.02, 0.90) * 100.0;
+  }
+
   void _startCapture() {
     final bridge = _bridge;
     if (bridge == null) return;
@@ -434,14 +545,25 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     final maxRate = int.tryParse(_maxRateMbpsCtrl.text.trim()) ?? 100;
     final platformName = Platform.operatingSystem.toUpperCase();
     final initNote =
-        '$platformName | preset=$_selectedPresetTag | bind=${_selectedBindIp.isEmpty ? "auto" : _selectedBindIp}';
+        '$platformName | preset=$_selectedPresetTag | mode=$_selectedCaptureMode | save=manual | bind=${_selectedBindIp.isEmpty ? "auto" : _selectedBindIp}';
 
     setState(() {
       _upRateHistory.clear();
       _downRateHistory.clear();
       _rttHistory.clear();
       _baseRttHistory.clear();
+      _rssiHistory.clear();
+      _phyMbpsHistory.clear();
+      _busyLoadHistory.clear();
       _eventLogs.clear();
+      _lastRadioKpi = '';
+      _hasLiveRadioSample = false;
+      _liveHandoverCount = 0;
+      _pendingCsvText = '';
+      _pendingCategory = _selectedCaptureMode;
+      _uploadedServerPath = '';
+      _uploadError = '';
+      _isUploading = false;
       _selectedTabIndex = 0; // Switch to Live Telemetry tab automatically
     });
     _appendEventLog('START', initNote);
@@ -470,19 +592,44 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
               _downRateHistory.add(snap.downRateMbps);
               _rttHistory.add(snap.rttMs);
               _baseRttHistory.add(snap.baseRttMs);
+              final jitterMs = math.max(0.0, snap.rttMs - snap.baseRttMs);
+              _rssiHistory.add(_hasLiveRadioSample ? _liveRssiDbm : -65.0);
+              _phyMbpsHistory
+                  .add(math.max(_liveTxPhyMbps, _liveRxPhyMbps));
+              _busyLoadHistory.add(_estimateLiveBusyLoadPct(jitterMs));
               if (_upRateHistory.length > 100) _upRateHistory.removeAt(0);
               if (_downRateHistory.length > 100) _downRateHistory.removeAt(0);
               if (_rttHistory.length > 100) _rttHistory.removeAt(0);
               if (_baseRttHistory.length > 100) _baseRttHistory.removeAt(0);
+              if (_rssiHistory.length > 100) _rssiHistory.removeAt(0);
+              if (_phyMbpsHistory.length > 100) _phyMbpsHistory.removeAt(0);
+              if (_busyLoadHistory.length > 100) _busyLoadHistory.removeAt(0);
             }
           });
         }
         if (snap.finished) {
           _pollTimer?.cancel();
-          if (snap.savedServerPath.isNotEmpty) {
-            _appendEventLog('SAVED', snap.savedServerPath);
-          } else if (snap.error.isNotEmpty) {
+          if (snap.error.isNotEmpty) {
             _appendEventLog('ERROR', snap.error);
+          } else if (snap.csvPreview.trim().isNotEmpty) {
+            setState(() {
+              _pendingCsvText = snap.csvPreview;
+              _pendingCategory = _selectedCaptureMode;
+              _uploadedServerPath = snap.savedServerPath;
+              _uploadError = '';
+              _selectedTabIndex = 1; // Jump to preview tab so user can review before uploading
+            });
+            if (snap.savedServerPath.isNotEmpty) {
+              _appendEventLog('SAVED', snap.savedServerPath);
+            } else {
+              _appendEventLog(
+                'PREVIEW',
+                i18n.t(
+                  '采集完成，已载入本地预览，请核对后手动上传至 Server',
+                  'Capture ready for local review before uploading to Server',
+                ),
+              );
+            }
           }
         }
       });
@@ -493,7 +640,68 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     _bridge?.stopCapture();
     _appendEventLog(
       'STOP',
-      i18n.t('用户提前终止采集并请求服务端合成', 'User requested early stop & synthesis'),
+      i18n.t('用户提前终止采集并生成本地预览', 'User requested early stop & local preview'),
+    );
+  }
+
+  Future<void> _uploadPendingCsvToServer() async {
+    final bridge = _bridge;
+    if (bridge == null || _pendingCsvText.trim().isEmpty || _isUploading) {
+      return;
+    }
+    _persistFormNow();
+    setState(() {
+      _isUploading = true;
+      _uploadError = '';
+    });
+    // Yield one frame so the loading spinner renders cleanly
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final resp = bridge.uploadCsv(
+      serverAddr: _serverCtrl.text.trim(),
+      password: _passwordCtrl.text,
+      category: _pendingCategory,
+      dataset: _datasetCtrl.text.trim(),
+      scenario: _scenarioCtrl.text.trim(),
+      csvText: _pendingCsvText,
+    );
+
+    if (!mounted) return;
+    if (resp.startsWith('OK ')) {
+      final savedPath = resp.substring(3).trim();
+      setState(() {
+        _isUploading = false;
+        _uploadedServerPath = savedPath;
+        _uploadError = '';
+      });
+      _appendEventLog('UPLOAD', savedPath);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            i18n.t('已上传保存至 Server', 'Uploaded & saved to Server'),
+          ),
+        ),
+      );
+    } else {
+      final errMsg = resp.startsWith('ERR ') ? resp.substring(4).trim() : resp;
+      setState(() {
+        _isUploading = false;
+        _uploadError = errMsg;
+      });
+      _appendEventLog('UPLOAD_ERR', errMsg);
+    }
+  }
+
+  void _discardPendingCsv() {
+    setState(() {
+      _pendingCsvText = '';
+      _uploadedServerPath = '';
+      _uploadError = '';
+    });
+    _appendEventLog(
+      'DISCARD',
+      i18n.t('用户丢弃本次本地预览轨迹', 'Discarded local preview trace'),
     );
   }
 
@@ -563,7 +771,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
 
   Widget _buildDesktopNavigationRail() {
     final scheme = Theme.of(context).colorScheme;
-    final hasNewResult = _telemetry.savedServerPath.isNotEmpty;
+    final hasNewResult = _pendingCsvText.isNotEmpty;
 
     return NavigationRail(
       selectedIndex: _selectedTabIndex,
@@ -611,7 +819,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   }
 
   Widget _buildMobileNavigationBar() {
-    final hasNewResult = _telemetry.savedServerPath.isNotEmpty;
+    final hasNewResult = _pendingCsvText.isNotEmpty;
 
     return NavigationBar(
       selectedIndex: _selectedTabIndex,
@@ -645,11 +853,13 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   }
 
   Widget _buildActiveTabView(double progress) {
+    final screenW = MediaQuery.sizeOf(context).width;
+    final outerPad = screenW < 600 ? 12.0 : 20.0;
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 180),
       child: SingleChildScrollView(
         key: ValueKey(_selectedTabIndex),
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.all(outerPad),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 960),
@@ -680,108 +890,115 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   Widget _buildTopHeaderBar() {
     final scheme = Theme.of(context).colorScheme;
     final isRunning = _telemetry.running;
+    final hasPendingUpload =
+        _pendingCsvText.isNotEmpty && _uploadedServerPath.isEmpty;
     final statusColor = isRunning
         ? const Color(0xFF10B981)
-        : (_telemetry.error.isNotEmpty
+        : (_telemetry.error.isNotEmpty || _uploadError.isNotEmpty
             ? const Color(0xFFEF4444)
-            : scheme.primary);
+            : (hasPendingUpload
+                ? const Color(0xFFF59E0B)
+                : (_uploadedServerPath.isNotEmpty
+                    ? const Color(0xFF10B981)
+                    : scheme.primary)));
 
     final statusLabel = isRunning
-        ? i18n.t('脉冲探测采集中', 'PROBING LIVE')
-        : (_telemetry.savedServerPath.isNotEmpty
-            ? i18n.t('已落盘 Server', 'SAVED TO SERVER')
-            : i18n.t('就绪', 'READY'));
+        ? (_selectedCaptureMode == 'wireless'
+            ? i18n.t('无线轨迹采集中', 'WIRELESS SAMPLING')
+            : i18n.t('有线全双工探测中', 'WIRED PROBING'))
+        : (hasPendingUpload
+            ? i18n.t('待核对上传', 'READY TO UPLOAD')
+            : (_uploadedServerPath.isNotEmpty
+                ? i18n.t('已上传 Server', 'UPLOADED')
+                : i18n.t('就绪', 'READY')));
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 10,
+      child: Row(
         children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF0D9488), Color(0xFF2563EB)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.radar_rounded,
-                  color: Colors.white,
-                  size: 22,
-                ),
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF0D9488), Color(0xFF2563EB)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
               ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        i18n.t('链路轨迹工作台', 'Trace Studio'),
-                        style: const TextStyle(
-                          fontSize: 17.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                        ),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(
+              Icons.radar_rounded,
+              color: Colors.white,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      i18n.t('链路轨迹工作台', 'Trace Studio'),
+                      style: const TextStyle(
+                        fontSize: 17.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
                       ),
-                      const SizedBox(width: 10),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2.5),
-                        decoration: BoxDecoration(
-                          color: statusColor.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: statusColor.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 6.5,
-                              height: 6.5,
-                              decoration: BoxDecoration(
-                                color: statusColor,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              statusLabel,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: statusColor,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Server: ${_serverCtrl.text.trim()}  •  datasets/lines_v2/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}.csv',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontFamily: 'monospace',
-                      color: scheme.onSurface.withValues(alpha: 0.6),
                     ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: statusColor.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6.5,
+                            height: 6.5,
+                            decoration: BoxDecoration(
+                              color: statusColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            statusLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: statusColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Server: ${_serverCtrl.text.trim()}  •  datasets/$_selectedCaptureMode/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}.csv',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                    color: scheme.onSurface.withValues(alpha: 0.6),
                   ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -823,7 +1040,21 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     final downPktsMs = _telemetry.downRateMbps / 12.0;
     final qdelayEst = math.max(0.0, _telemetry.rttMs - _telemetry.baseRttMs);
     final phaseInCycle = _telemetry.elapsedMs % 2000;
-    final inDrainSlot = _telemetry.running && phaseInCycle >= 1850;
+    final isWirelessMode = _selectedCaptureMode == 'wireless';
+    final inDrainSlot =
+        _telemetry.running && !isWirelessMode && phaseInCycle >= 1850;
+    final phaseLabel = _telemetry.running
+        ? (isWirelessMode
+            ? i18n.t('无线移动轨迹采集中 (RSSI/RSRP/AP漫游)',
+                'WIRELESS MOBILITY SAMPLING')
+            : (inDrainSlot
+                ? i18n.t('排空测延迟槽 (150ms)', 'DRAIN SLOT (150ms)')
+                : i18n.t('全双工有线饱和期 (1850ms)',
+                    'WIRED FULL-DUPLEX SATURATION')))
+        : '${(_telemetry.elapsedMs / 1000.0).toStringAsFixed(1)}s / ${(_telemetry.durationMs / 1000.0).toStringAsFixed(0)}s';
+    final modeTagText = isWirelessMode
+        ? i18n.t('无线移动轨迹 (datasets/wireless)', 'Wireless Trace (datasets/wireless)')
+        : i18n.t('全双工有线轨迹 (datasets/wired)', 'Wired Trace (datasets/wired)');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -838,12 +1069,13 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
               spacing: 12,
               runSpacing: 8,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     Icon(Icons.folder_special_rounded,
                         size: 18, color: scheme.primary),
-                    const SizedBox(width: 8),
                     Text(
                       '${_datasetCtrl.text.trim()} / ${_scenarioCtrl.text.trim()}.csv',
                       style: const TextStyle(
@@ -851,7 +1083,6 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         fontSize: 13.5,
                       ),
                     ),
-                    const SizedBox(width: 10),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 2),
@@ -861,25 +1092,37 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        '${_durationSecCtrl.text.trim()}s • Max ${_maxRateMbpsCtrl.text.trim()} Mbps',
+                        isWirelessMode
+                            ? '${_durationSecCtrl.text.trim()}s • $modeTagText'
+                            : '${_durationSecCtrl.text.trim()}s • Max ${_maxRateMbpsCtrl.text.trim()} Mbps • $modeTagText',
                         style: const TextStyle(fontSize: 11.5),
                       ),
                     ),
                   ],
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     TextButton.icon(
                       onPressed: () => setState(() => _selectedTabIndex = 2),
                       icon: const Icon(Icons.settings_outlined, size: 17),
                       label: Text(i18n.t('前往设置', 'Open Settings')),
                     ),
-                    if (_telemetry.savedServerPath.isNotEmpty)
+                    if (_pendingCsvText.isNotEmpty)
                       FilledButton.tonalIcon(
                         onPressed: () => setState(() => _selectedTabIndex = 1),
-                        icon: const Icon(Icons.table_view_rounded, size: 16),
-                        label: Text(i18n.t('查看已落盘 CSV', 'View Saved CSV')),
+                        icon: Icon(
+                          _uploadedServerPath.isEmpty
+                              ? Icons.cloud_upload_outlined
+                              : Icons.table_view_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _uploadedServerPath.isEmpty
+                              ? i18n.t('查看预览并上传', 'Review & Upload')
+                              : i18n.t('查看已上传 CSV', 'View Uploaded CSV'),
+                        ),
                       ),
                   ],
                 ),
@@ -892,25 +1135,35 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
         // Main Telemetry Card
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(
+                MediaQuery.sizeOf(context).width < 600 ? 14 : 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
                   children: [
-                    Expanded(
-                      child: _sectionHeader(
-                        icon: Icons.insights_rounded,
-                        color: const Color(0xFF8B5CF6),
-                        title: i18n.t(
-                          '实时双工脉冲探测遥测台',
-                          'Live Duplex Pulsed-Saturation Telemetry',
-                        ),
-                        subtitle: i18n.t(
-                          '1850ms 闭环饱和测容量与队列  +  150ms 微排空槽锚定无拥塞基础延迟',
-                          '1850ms closed-loop saturation  +  150ms micro-drain slot for base delay',
-                        ),
+                    _sectionHeader(
+                      icon: Icons.insights_rounded,
+                      color: const Color(0xFF8B5CF6),
+                      title: i18n.t(
+                        isWirelessMode
+                            ? '第一跳：纯无线移动轨迹采集台 (datasets/wireless)'
+                            : '第二跳：全双工有线链路采集台 (datasets/wired)',
+                        isWirelessMode
+                            ? 'Hop 1: Wireless Mobility Trace Studio (datasets/wireless)'
+                            : 'Hop 2: Full-Duplex Wired Trace Studio (datasets/wired)',
+                      ),
+                      subtitle: i18n.t(
+                        isWirelessMode
+                            ? '零干扰采集 RSSI / RSRP / RSRQ / SINR / BSSID / PCI / 空口忙占率与 AP 队列，仿真时自由接入任意有线网线'
+                            : '1850ms 上下行全双工并发饱和测容量与动态队列 + 150ms 微排空槽锚定无拥塞延迟',
+                        isWirelessMode
+                            ? 'Zero-interference RSSI/RSRP/RSRQ/SINR/BSSID/PCI/busy load & AP queue for M x N ns-3 pairing'
+                            : '1850ms full-duplex simultaneous saturation + 150ms micro-drain slot for base delay',
                       ),
                     ),
                     Container(
@@ -923,12 +1176,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
-                        _telemetry.running
-                            ? (inDrainSlot
-                                ? i18n.t('排空测延迟槽 (150ms)', 'DRAIN SLOT (150ms)')
-                                : i18n.t(
-                                    '饱和探测期 (1850ms)', 'SATURATION (1850ms)'))
-                            : '${(_telemetry.elapsedMs / 1000.0).toStringAsFixed(1)}s / ${(_telemetry.durationMs / 1000.0).toStringAsFixed(0)}s',
+                        phaseLabel,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
@@ -952,48 +1200,107 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                 ),
                 const SizedBox(height: 16),
 
-                // 4 KPI Cards
+                // 4 KPI Cards (Wireless Radio Telemetry vs. Wired Full-Duplex Telemetry)
                 LayoutBuilder(
                   builder: (context, box) {
                     final narrow = box.maxWidth < 540;
-                    final cards = [
-                      _kpiCard(
-                        title: i18n.t('上行容量 (up_cap)', 'Uplink Capacity'),
-                        value:
-                            '${_telemetry.upRateMbps.toStringAsFixed(1)} Mbps',
-                        sub:
-                            '${upPktsMs.toStringAsFixed(2)} ${i18n.t("包/ms", "pkts/ms")} • ${_telemetry.upPkts} pkts',
-                        accent: const Color(0xFF14B8A6),
-                        icon: Icons.north_east_rounded,
-                      ),
-                      _kpiCard(
-                        title: i18n.t('下行容量 (down_cap)', 'Downlink Capacity'),
-                        value:
-                            '${_telemetry.downRateMbps.toStringAsFixed(1)} Mbps',
-                        sub:
-                            '${downPktsMs.toStringAsFixed(2)} ${i18n.t("包/ms", "pkts/ms")} • ${_telemetry.downPkts} pkts',
-                        accent: const Color(0xFF3B82F6),
-                        icon: Icons.south_west_rounded,
-                      ),
-                      _kpiCard(
-                        title: i18n.t('实时 RTT / 排队', 'Live RTT / Queueing'),
-                        value: '${_telemetry.rttMs.toStringAsFixed(1)} ms',
-                        sub:
-                            '${i18n.t("排队增量", "Queueing")} +${qdelayEst.toStringAsFixed(1)} ms',
-                        accent: const Color(0xFFF59E0B),
-                        icon: Icons.timelapse_rounded,
-                      ),
-                      _kpiCard(
-                        title: i18n.t('空载基础 RTT', 'Unloaded Base RTT'),
-                        value: '${_telemetry.baseRttMs.toStringAsFixed(1)} ms',
-                        sub: i18n.t(
-                          '单向约 ${(_telemetry.baseRttMs / 2).toStringAsFixed(1)} ms',
-                          '~${(_telemetry.baseRttMs / 2).toStringAsFixed(1)} ms one-way',
-                        ),
-                        accent: const Color(0xFF8B5CF6),
-                        icon: Icons.anchor_rounded,
-                      ),
-                    ];
+                    final cards = isWirelessMode
+                        ? [
+                            _kpiCard(
+                              title: i18n.t('信号强度', 'Signal Strength'),
+                              value: _hasLiveRadioSample
+                                  ? '${_liveRssiDbm.toStringAsFixed(0)} dBm'
+                                  : '-- dBm',
+                              sub: _hasLiveRadioSample
+                                  ? 'SINR ${_liveSinrDb.toStringAsFixed(0)} • RSRQ ${_liveRsrqDb.toStringAsFixed(0)} dB'
+                                  : i18n.t(
+                                      Platform.isAndroid
+                                          ? '等待射频采样...'
+                                          : '桌面端仅测抖动',
+                                      Platform.isAndroid
+                                          ? 'Waiting for radio...'
+                                          : 'Desktop: jitter only',
+                                    ),
+                              accent: const Color(0xFF10B981),
+                              icon: Icons.signal_cellular_alt_rounded,
+                            ),
+                            _kpiCard(
+                              title: i18n.t('空口速率 (PHY)', 'PHY Link'),
+                              value: _hasLiveRadioSample
+                                  ? ((_liveTxPhyMbps > 0 || _liveRxPhyMbps > 0)
+                                      ? '↑${_liveTxPhyMbps.toStringAsFixed(0)} ↓${_liveRxPhyMbps.toStringAsFixed(0)} Mbps'
+                                      : '$_liveTech ${_liveFreqMhz > 0 ? "${_liveFreqMhz}MHz" : ""}')
+                                  : '-- Mbps',
+                              sub: _hasLiveRadioSample
+                                  ? '$_liveTech • ${_liveFreqMhz > 0 ? "$_liveFreqMhz MHz" : "Auto"}'
+                                  : i18n.t('空口协商速率', 'Air PHY rate'),
+                              accent: const Color(0xFF3B82F6),
+                              icon: Icons.wifi_tethering_rounded,
+                            ),
+                            _kpiCard(
+                              title: i18n.t('接入点 / 基站', 'AP / Cell'),
+                              value: _hasLiveRadioSample ? _liveApId : '--',
+                              sub: _hasLiveRadioSample
+                                  ? '${_liveSsid.isNotEmpty ? "$_liveSsid • " : ""}${i18n.t("切换", "Roams")} $_liveHandoverCount${_liveObssCount > 0 ? " • ${i18n.t("同频", "OBSS")} $_liveObssCount" : ""}'
+                                  : i18n.t('监测 BSSID / PCI', 'Tracking BSSID / PCI'),
+                              accent: const Color(0xFF8B5CF6),
+                              icon: Icons.cell_tower_rounded,
+                            ),
+                            _kpiCard(
+                              title: i18n.t(
+                                  '空口忙占率 (busy)', 'Air Busy Load'),
+                              value:
+                                  '${_estimateLiveBusyLoadPct(qdelayEst).toStringAsFixed(0)} %',
+                              sub: _liveQbssUtilPct >= 0
+                                  ? 'QBSS $_liveQbssUtilPct% • ${_fmtRttBreakdown(_telemetry.baseRttMs, _telemetry.rttMs)}'
+                                  : 'RTT ${_fmtRttBreakdown(_telemetry.baseRttMs, _telemetry.rttMs)}',
+                              accent: _estimateLiveBusyLoadPct(qdelayEst) >= 55
+                                  ? const Color(0xFFEF4444)
+                                  : (_estimateLiveBusyLoadPct(qdelayEst) >= 25
+                                      ? const Color(0xFFF59E0B)
+                                      : const Color(0xFF10B981)),
+                              icon: Icons.groups_rounded,
+                            ),
+                          ]
+                        : [
+                            _kpiCard(
+                              title: i18n.t('上行容量', 'Uplink Cap'),
+                              value:
+                                  '${_telemetry.upRateMbps.toStringAsFixed(1)} Mbps',
+                              sub:
+                                  '${upPktsMs.toStringAsFixed(2)} ${i18n.t("包/ms", "pkts/ms")} • ${_telemetry.upPkts}',
+                              accent: const Color(0xFF14B8A6),
+                              icon: Icons.north_east_rounded,
+                            ),
+                            _kpiCard(
+                              title: i18n.t('下行容量', 'Downlink Cap'),
+                              value:
+                                  '${_telemetry.downRateMbps.toStringAsFixed(1)} Mbps',
+                              sub:
+                                  '${downPktsMs.toStringAsFixed(2)} ${i18n.t("包/ms", "pkts/ms")} • ${_telemetry.downPkts}',
+                              accent: const Color(0xFF3B82F6),
+                              icon: Icons.south_west_rounded,
+                            ),
+                            _kpiCard(
+                              title: i18n.t('实时 RTT', 'Live RTT'),
+                              value: '${_telemetry.rttMs.toStringAsFixed(1)} ms',
+                              sub: _fmtRttBreakdown(
+                                  _telemetry.baseRttMs, _telemetry.rttMs),
+                              accent: const Color(0xFFF59E0B),
+                              icon: Icons.timelapse_rounded,
+                            ),
+                            _kpiCard(
+                              title: i18n.t('基础 RTT', 'Base RTT'),
+                              value:
+                                  '${_telemetry.baseRttMs.toStringAsFixed(1)} ms',
+                              sub: i18n.t(
+                                '单向约 ${(_telemetry.baseRttMs / 2).toStringAsFixed(1)} ms',
+                                '~${(_telemetry.baseRttMs / 2).toStringAsFixed(1)} ms one-way',
+                              ),
+                              accent: const Color(0xFF8B5CF6),
+                              icon: Icons.anchor_rounded,
+                            ),
+                          ];
                     if (narrow) {
                       return Column(
                         children: [
@@ -1026,7 +1333,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                 ),
                 const SizedBox(height: 16),
 
-                // Waveform Chart
+                // Waveform Chart (Wireless Radio Signal vs. Wired Capacity)
                 Container(
                   height: 215,
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -1051,10 +1358,15 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         runSpacing: 6,
                         children: [
                           Text(
-                            i18n.t(
-                              '实时吞吐与 RTT 波形 (最近 10 秒)',
-                              'Real-time Throughput & RTT Waveform (Last 10s)',
-                            ),
+                            isWirelessMode
+                                ? i18n.t(
+                                    '实时信号与空口忙占率 (10s)',
+                                    'Radio Signal & Busy Load (10s)',
+                                  )
+                                : i18n.t(
+                                    '实时吞吐与 RTT (10s)',
+                                    'Throughput & RTT (10s)',
+                                  ),
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -1064,26 +1376,42 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                           Wrap(
                             spacing: 14,
                             runSpacing: 4,
-                            children: [
-                              _legendDot(const Color(0xFF14B8A6),
-                                  i18n.t('上行 Mbps', 'Up Mbps')),
-                              _legendDot(const Color(0xFF3B82F6),
-                                  i18n.t('下行 Mbps', 'Down Mbps')),
-                              _legendDot(const Color(0xFFF59E0B),
-                                  i18n.t('RTT ms', 'RTT ms')),
-                            ],
+                            children: isWirelessMode
+                                ? [
+                                    _legendDot(const Color(0xFF10B981),
+                                        i18n.t('RSSI/RSRP dBm', 'RSSI/RSRP')),
+                                    _legendDot(const Color(0xFF3B82F6),
+                                        i18n.t('PHY Mbps', 'PHY Mbps')),
+                                    _legendDot(const Color(0xFFF59E0B),
+                                        i18n.t('忙占率 busy_load %', 'Busy Load %')),
+                                  ]
+                                : [
+                                    _legendDot(const Color(0xFF14B8A6),
+                                        i18n.t('上行 Mbps', 'Up Mbps')),
+                                    _legendDot(const Color(0xFF3B82F6),
+                                        i18n.t('下行 Mbps', 'Down Mbps')),
+                                    _legendDot(const Color(0xFFF59E0B),
+                                        i18n.t('RTT ms', 'RTT ms')),
+                                  ],
                           ),
                         ],
                       ),
                       const SizedBox(height: 10),
                       Expanded(
                         child: CustomPaint(
-                          painter: _TelemetryWaveformPainter(
-                            upSeries: _upRateHistory,
-                            downSeries: _downRateHistory,
-                            rttSeries: _rttHistory,
-                            isDark: isDark,
-                          ),
+                          painter: isWirelessMode
+                              ? _WirelessWaveformPainter(
+                                  rssiSeries: _rssiHistory,
+                                  phyMbpsSeries: _phyMbpsHistory,
+                                  busyLoadSeries: _busyLoadHistory,
+                                  isDark: isDark,
+                                )
+                              : _TelemetryWaveformPainter(
+                                  upSeries: _upRateHistory,
+                                  downSeries: _downRateHistory,
+                                  rttSeries: _rttHistory,
+                                  isDark: isDark,
+                                ),
                         ),
                       ),
                     ],
@@ -1153,56 +1481,122 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                 const SizedBox(height: 18),
 
                 // Primary Start / Stop Action Buttons
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: SizedBox(
-                        height: 48,
-                        child: FilledButton.icon(
-                          onPressed: _telemetry.running ? null : _startCapture,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF0D9488),
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                LayoutBuilder(
+                  builder: (context, btnBox) {
+                    if (btnBox.maxWidth < 460) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(
+                            height: 46,
+                            child: FilledButton.icon(
+                              onPressed:
+                                  _telemetry.running ? null : _startCapture,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF0D9488),
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.play_arrow_rounded,
+                                  size: 20),
+                              label: Text(
+                                i18n.t(
+                                  '开始采集 (先本地预览)',
+                                  'Start Capture (Preview First)',
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
                           ),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                          label: Text(
-                            i18n.t(
-                              '开始采集并自动保存到 Server',
-                              'Start Capture & Auto-Save to Server',
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            height: 44,
+                            child: OutlinedButton.icon(
+                              onPressed:
+                                  _telemetry.running ? _stopCapture : null,
+                              style: OutlinedButton.styleFrom(
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.stop_circle_outlined,
+                                  size: 19),
+                              label: Text(
+                                i18n.t('提前结束并合成', 'Stop & Synthesize'),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600),
+                              ),
                             ),
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: SizedBox(
+                            height: 48,
+                            child: FilledButton.icon(
+                              onPressed:
+                                  _telemetry.running ? null : _startCapture,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF0D9488),
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.play_arrow_rounded,
+                                  size: 22),
+                              label: Text(
+                                i18n.t(
+                                  '开始采集 (先本地预览)',
+                                  'Start Capture (Preview First)',
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: SizedBox(
-                        height: 48,
-                        child: OutlinedButton.icon(
-                          onPressed: _telemetry.running ? _stopCapture : null,
-                          style: OutlinedButton.styleFrom(
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: SizedBox(
+                            height: 48,
+                            child: OutlinedButton.icon(
+                              onPressed:
+                                  _telemetry.running ? _stopCapture : null,
+                              style: OutlinedButton.styleFrom(
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.stop_circle_outlined,
+                                  size: 20),
+                              label: Text(
+                                i18n.t('提前结束并合成', 'Stop & Synthesize'),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600),
+                              ),
                             ),
                           ),
-                          icon: const Icon(Icons.stop_circle_outlined, size: 20),
-                          label: Text(
-                            i18n.t('提前结束并合成', 'Stop & Synthesize'),
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
                         ),
-                      ),
-                    ),
-                  ],
+                      ],
+                    );
+                  },
                 ),
               ],
             ),
@@ -1225,58 +1619,64 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
 
     final presets = <Map<String, dynamic>>[
       {
-        'tag': '5G_SA_outdoor',
-        'dataset': 'field_mobile',
-        'icon': Icons.cell_tower_rounded,
-        'zh': '5G 室外移动',
-        'en': '5G Outdoor',
-        'desc_zh': '室外步行/驾车，捕捉 5G TDD 时隙突发与多普勒抖动',
-        'desc_en': 'Outdoor walking/driving, captures 5G TDD bursts & jitter',
-      },
-      {
-        'tag': '5G_subway_handover',
-        'dataset': 'field_mobile',
-        'icon': Icons.directions_subway_rounded,
-        'zh': '地铁/高铁切换',
-        'en': 'Subway Handover',
-        'desc_zh': '频繁基站切换 (PCI 跳变)、RLC Hold 缓存突发释放与延迟阶跃',
-        'desc_en': 'Frequent cell handovers, RLC hold-and-release & RTT jumps',
-      },
-      {
-        'tag': 'elevator_outage',
-        'dataset': 'field_mobile',
-        'icon': Icons.sensors_off_rounded,
-        'zh': '进出电梯断流',
-        'en': 'Elevator Outage',
-        'desc_zh': '进出电梯/地下车库，捕捉硬断流 (queue=0) 与 5G->4G 回落',
-        'desc_en': 'Elevator/garage coverage hole, hard outage & 4G fallback',
-      },
-      {
-        'tag': 'WiFi6_cafe_congested',
+        'tag': 'WiFi_room_walk',
         'dataset': 'field_wifi',
-        'icon': Icons.wifi_rounded,
-        'zh': '拥挤公共 Wi-Fi',
-        'en': 'Congested Wi-Fi',
-        'desc_zh': 'CSMA/CA 空口退避引起的 10-30ms 抖动与反向 ACK 压缩',
-        'desc_en': 'CSMA/CA contention jitter & reverse ACK compression',
+        'mode': 'wireless',
+        'icon': Icons.directions_walk_rounded,
+        'zh': '房间 Wi-Fi 走动/进出 (无线轨迹)',
+        'en': 'Room Wi-Fi Walk (Wireless)',
+        'desc_zh': '零流量采集进出房间/隔墙 RSSI、双频漫游与独立 AP 队列 -> datasets/wireless',
+        'desc_en': 'Zero-traffic RSSI, dual-band roam & AP queue -> datasets/wireless',
+      },
+      {
+        'tag': 'WiFi_cafe_multi_user',
+        'dataset': 'field_wifi',
+        'mode': 'wireless',
+        'icon': Icons.groups_rounded,
+        'zh': '多人共用 Wi-Fi / 会议室 (无线争用)',
+        'en': 'Multi-User Shared Wi-Fi (Wireless)',
+        'desc_zh': '采集 RSSI 与背景空口忙占率 (busy_load)，在 ns-3 驱动多 STA 竞争 -> datasets/wireless',
+        'desc_en': 'Captures RSSI & shared busy load for ns-3 multi-STA contention -> datasets/wireless',
+      },
+      {
+        'tag': 'Mobile_highspeed_handover',
+        'dataset': 'field_mobile',
+        'mode': 'wireless',
+        'icon': Icons.directions_transit_rounded,
+        'zh': '高铁/高速/地铁切基站 (无线移动)',
+        'en': 'High-Speed Rail / Highway (Wireless)',
+        'desc_zh': '实时记录 PCI/BSSID 切换、RSRP/RSRQ/SINR 与软/硬切换 -> datasets/wireless',
+        'desc_en': 'Logs PCI/BSSID handovers & RSRP/RSRQ/SINR -> datasets/wireless',
+      },
+      {
+        'tag': 'Wired_home_fiber',
+        'dataset': 'field_wired',
+        'mode': 'wired',
+        'icon': Icons.home_outlined,
+        'zh': '家庭光猫/宽带有线 (全双工)',
+        'en': 'Home Fiber / ONU (Wired)',
+        'desc_zh': '全双工实测家庭宽带真实带宽、基础延迟与光猫缓冲区 -> datasets/wired',
+        'desc_en': 'Full-duplex probe of home broadband capacity, delay & ONU buffer -> datasets/wired',
       },
       {
         'tag': 'Wired_Ethernet_1GbE',
         'dataset': 'field_wired',
+        'mode': 'wired',
         'icon': Icons.settings_ethernet_rounded,
-        'zh': 'PC/Mac 千兆有线',
-        'en': 'Desktop Wired',
-        'desc_zh': '校园网/家庭光猫/企业有线网，实测光猫真实队列深度与跨流挤压',
-        'desc_en': 'Desktop Ethernet, measures ONU/router buffer & cross-traffic',
+        'zh': 'PC/Mac 千兆校园/企业有线 (全双工)',
+        'en': 'Desktop Ethernet 1GbE (Wired)',
+        'desc_zh': '上下行物理隔离全双工实测，可与任意无线移动轨迹自由组合 -> datasets/wired',
+        'desc_en': 'Full-duplex wired trace, composable with any wireless trace -> datasets/wired',
       },
       {
         'tag': 'TypeC_USB_Ethernet',
         'dataset': 'field_wired',
+        'mode': 'wired',
         'icon': Icons.usb_rounded,
-        'zh': '手机 Type-C 有线',
-        'en': 'USB-C Ethernet',
-        'desc_zh': '手机外接 Type-C 转 RJ45 千兆网口实地便携采集有线接入网',
-        'desc_en': 'Mobile phone with USB-C RJ45 adapter for portable wired tests',
+        'zh': '手机 Type-C 有线网口 (全双工)',
+        'en': 'USB-C Ethernet (Wired)',
+        'desc_zh': '手机外接 Type-C 转 RJ45 千兆网口实地便携全双工采集 -> datasets/wired',
+        'desc_en': 'Mobile phone with USB-C RJ45 adapter for full-duplex wired capture',
       },
     ];
 
@@ -1289,19 +1689,20 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
                   children: [
-                    Expanded(
-                      child: _sectionHeader(
-                        icon: Icons.router_rounded,
-                        color: const Color(0xFF14B8A6),
-                        title: i18n.t(
-                            '物理网卡绑定 (NIC Binding)', 'Physical NIC Binding'),
-                        subtitle: i18n.t(
-                          '在多网卡并存时强制指定走有线网口、Wi-Fi 或 5G 蜂窝网卡',
-                          'Pin UDP probe sockets to a specific Ethernet, Wi-Fi, or Cellular NIC',
-                        ),
+                    _sectionHeader(
+                      icon: Icons.router_rounded,
+                      color: const Color(0xFF14B8A6),
+                      title: i18n.t(
+                          '物理网卡绑定 (NIC Binding)', 'Physical NIC Binding'),
+                      subtitle: i18n.t(
+                        '在多网卡并存时强制指定走有线网口、Wi-Fi 或 5G 蜂窝网卡',
+                        'Pin UDP probe sockets to a specific Ethernet, Wi-Fi, or Cellular NIC',
                       ),
                     ),
                     FilledButton.tonalIcon(
@@ -1314,6 +1715,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   key: ValueKey(_selectedBindIp),
+                  isExpanded: true,
                   initialValue: allIfaces.any((e) => e.value == _selectedBindIp)
                       ? _selectedBindIp
                       : '',
@@ -1330,6 +1732,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                           value: e.value,
                           child: Text(
                             e.key,
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 13.5),
                           ),
@@ -1381,6 +1784,8 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                                 _selectedPresetTag = tag;
                                 _datasetCtrl.text = p['dataset'] as String;
                                 _scenarioCtrl.text = tag.toLowerCase();
+                                _selectedCaptureMode =
+                                    (p['mode'] as String?) ?? 'wireless';
                               });
                               _persistFormNow();
                             },
@@ -1448,6 +1853,71 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                   }).toList(),
                 ),
                 const SizedBox(height: 20),
+                Text(
+                  i18n.t(
+                    '探测类型：第一跳无线移动 vs. 第二跳全双工有线 (自动记忆)',
+                    'Capture Type: Hop-1 Wireless vs. Hop-2 Wired (Auto-saved)',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  i18n.t(
+                    '• 无线移动轨迹 (datasets/wireless/): 零流量采集 RSSI/RSRP/RSRQ/SINR/AP漫游与队列，仿真时可自由接入任意有线网线轨迹。\n'
+                    '• 全双工有线轨迹 (datasets/wired/): 上下行同时饱和实测网线/光猫/公网回程的逐毫秒容量、延迟、丢包与队列。',
+                    '• Wireless Mobility (datasets/wireless/): Zero-traffic RSSI/RSRP/busy/roam trace, freely composable with any wired trace in ns-3.\n'
+                    '• Full-Duplex Wired (datasets/wired/): Simultaneous saturation for Ethernet/WAN backhaul.',
+                  ),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.4,
+                    color: Theme.of(context)
+                        .colorScheme
+                        .onSurface
+                        .withValues(alpha: 0.65),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment(
+                        value: 'wireless',
+                        icon: const Icon(Icons.sensors_rounded, size: 17),
+                        label: Text(
+                          i18n.t(
+                            '无线移动轨迹 (datasets/wireless)',
+                            'Wireless Mobility (datasets/wireless)',
+                          ),
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                      ButtonSegment(
+                        value: 'wired',
+                        icon: const Icon(Icons.settings_ethernet_rounded, size: 17),
+                        label: Text(
+                          i18n.t(
+                            '全双工有线轨迹 (datasets/wired)',
+                            'Full-Duplex Wired (datasets/wired)',
+                          ),
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ],
+                    selected: {_selectedCaptureMode},
+                    onSelectionChanged: _telemetry.running
+                        ? null
+                        : (set) {
+                            setState(() => _selectedCaptureMode = set.first);
+                            _persistFormNow();
+                          },
+                  ),
+                ),
+                const SizedBox(height: 20),
                 Row(
                   children: [
                     Expanded(
@@ -1456,7 +1926,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         enabled: !_telemetry.running,
                         decoration: InputDecoration(
                           labelText: i18n.t('数据集子目录', 'Dataset Folder'),
-                          helperText: 'datasets/lines_v2/<dir>',
+                          helperText: 'datasets/$_selectedCaptureMode/<dir>',
                           prefixIcon:
                               const Icon(Icons.folder_outlined, size: 18),
                         ),
@@ -1498,13 +1968,17 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                     Expanded(
                       child: TextField(
                         controller: _maxRateMbpsCtrl,
-                        enabled: !_telemetry.running,
+                        enabled: !_telemetry.running &&
+                            _selectedCaptureMode == 'wired',
                         keyboardType: TextInputType.number,
                         decoration: InputDecoration(
                           labelText: i18n.t(
                               '最高探测速率封顶 (Mbps)', 'Max Probe Rate Cap (Mbps)'),
-                          helperText: i18n.t('限制峰值探测速率以防蜂窝流量超标',
-                              'Caps probe rate to prevent cellular data overuse'),
+                          helperText: _selectedCaptureMode == 'wireless'
+                              ? i18n.t('无线模式仅发 64B 轻量心跳，此项仅用于有线模式',
+                                  'Wired mode only (wireless uses 64B heartbeats)')
+                              : i18n.t('限制有线饱和探测峰值速率',
+                                  'Caps wired full-duplex saturation rate'),
                           prefixIcon: const Icon(Icons.speed_rounded, size: 18),
                         ),
                       ),
@@ -1525,21 +1999,27 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
 
   Widget _buildTab2ResultAndLogs() {
     final scheme = Theme.of(context).colorScheme;
-    final hasCsv = _telemetry.csvPreview.trim().isNotEmpty;
-    const sampleCsv =
+    final hasCsv = _pendingCsvText.trim().isNotEmpty;
+    const sampleWirelessCsv =
+        'time,tech,ssid,ap_id,freq_mhz,rssi_dbm,rsrq_db,sinr_db,tx_phy_mbps,rx_phy_mbps,busy_load,ap_queue_pkts,event,comment\n'
+        '0,WIFI,HomeMesh,AP1_Room_5G,5180,-50,-3,34,600,866,0.05,600,,房间内5GHz主路由(1人独享 队列600包)\n'
+        '1000,WIFI,HomeMesh,AP1_Room_5G,5180,-51,-3,33,600,866,0.65,600,,房间内多人抢Wi-Fi(空口忙占率65%)\n'
+        '1800,WIFI,HomeMesh,AP1_Room_5G,5180,-78,-5,12,144,216,0.20,600,,走出房间门(隔墙5GHz信号衰减)\n'
+        '2200,WIFI,HomeMesh,AP2_Hall_24G,2412,-62,-4,21,72,84,0.35,160,ROAM_HOLD_35MS,同SSID漫游切向走廊2.4GHz扩展器(队列缩为160包)\n'
+        '3000,LTE,CELL,PCI_101,1800,-84,-8,16,48,150,0.25,900,HARD_HO_FLUSH,走出楼门Wi-Fi断开(清空旧AP队列)切入4G基站\n'
+        '3850,LTE,CELL,PCI_102,1800,-79,-6,22,84,216,0.15,960,SOFT_HO_HOLD_50MS,高铁/高速50ms基站软切换(RLC缓存)\n'
+        '5000,LTE,CELL,PCI_102,1800,-79,-6,22,0,0,0,0,END,end';
+    const sampleWiredCsv =
         'time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment\n'
-        '0,2,8,20,12,400,800,5G_SA_outdoor PCI=301\n'
-        '1,2,8,20,,,,1ms: first 2 pkts @ 20ms\n'
-        '1,1,,30,,,,1ms: 3rd pkt HARQ retx @ 30ms\n'
-        '1,1,,-1,,,,1ms: 4th pkt wireless channel drop (delay=-1)\n'
-        '2,3,8,,,,,2ms: empty delay continues 30ms\n'
-        '500,0,,,,,,soft handover 80ms: RLC hold (queue=400)\n'
-        '580,16,,,,,,RLC burst release 16 pkts in 1ms\n'
-        '581,3,,,,,,back to steady 3 pkts/ms\n'
-        '1200,0,0,-1,-1,0,0,elevator hard outage: queue=0 flushes buffer\n'
-        '1400,2,6,24,15,250,600,reconnect on 4G LTE PCI=104\n'
-        '2000,0,0,,,,,end';
-    final activeCsv = hasCsv ? _telemetry.csvPreview : sampleCsv;
+        '0,8,8,10,10,400,400,home_100m_fiber: 96Mbps full-duplex | 20ms WAN RTT | 400 pkts buffer\n'
+        '2000,5,8,12,10,300,400,evening_cross_traffic: uplink squeezed to 60Mbps\n'
+        '3500,8,8,10,10,400,400,recovered_to_96Mbps\n'
+        '5000,0,0,,,,,end';
+    final activeCsv = hasCsv
+        ? _pendingCsvText
+        : (_selectedCaptureMode == 'wireless'
+            ? sampleWirelessCsv
+            : sampleWiredCsv);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1550,25 +2030,26 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
                   children: [
-                    Expanded(
-                      child: _sectionHeader(
-                        icon: Icons.analytics_rounded,
-                        color: const Color(0xFF10B981),
-                        title: i18n.t(
-                          hasCsv
-                              ? '轨迹物理体检报告与槽位明细'
-                              : '轨迹物理体检报告 (示例预览)',
-                          hasCsv
-                              ? 'Channel Scorecard & Slot Inspector'
-                              : 'Channel Scorecard (Sample Preview)',
-                        ),
-                        subtitle: i18n.t(
-                          '自动补全空单元格延续状态 • 高亮同毫秒多批次与 delay=-1 丢包槽位 • 支持一键筛选',
-                          'Auto-resolves empty cell carry-forward • Highlights multi-batch & delay=-1 drops',
-                        ),
+                    _sectionHeader(
+                      icon: Icons.analytics_rounded,
+                      color: const Color(0xFF10B981),
+                      title: i18n.t(
+                        hasCsv
+                            ? '轨迹物理体检报告与槽位明细'
+                            : '轨迹物理体检报告 (示例预览)',
+                        hasCsv
+                            ? 'Channel Scorecard & Slot Inspector'
+                            : 'Channel Scorecard (Sample Preview)',
+                      ),
+                      subtitle: i18n.t(
+                        '自动补全空单元格延续状态 • 高亮同毫秒多批次与 delay=-1 丢包槽位 • 支持一键筛选',
+                        'Auto-resolves empty cell carry-forward • Highlights multi-batch & delay=-1 drops',
                       ),
                     ),
                     FilledButton.tonalIcon(
@@ -1594,7 +2075,100 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                     padding: const EdgeInsets.only(bottom: 12),
                     child: _buildErrorBanner(_telemetry.error),
                   ),
-                if (_telemetry.savedServerPath.isNotEmpty)
+                if (_uploadError.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _buildErrorBanner(_uploadError),
+                  ),
+                if (hasCsv && _uploadedServerPath.isEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.pending_actions_rounded,
+                                color: Color(0xFFF59E0B), size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                i18n.t(
+                                  '采集已完成（尚未上传到 Server）',
+                                  'Capture Ready (Not Yet Uploaded to Server)',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFF59E0B),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          i18n.t(
+                            '请先核对下方数据，确认无误后点击上传至 datasets/$_pendingCategory/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}.csv',
+                            'Review the trace below, then upload to datasets/$_pendingCategory/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}.csv',
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurface.withValues(alpha: 0.72),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: _isUploading
+                                  ? null
+                                  : _uploadPendingCsvToServer,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF0D9488),
+                                foregroundColor: Colors.white,
+                              ),
+                              icon: _isUploading
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.cloud_upload_rounded,
+                                      size: 18),
+                              label: Text(
+                                _isUploading
+                                    ? i18n.t('正在上传...', 'Uploading...')
+                                    : i18n.t(
+                                        '上传保存到 Server', 'Upload to Server'),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed:
+                                  _isUploading ? null : _discardPendingCsv,
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 17),
+                              label: Text(i18n.t('丢弃本次结果', 'Discard')),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                if (_uploadedServerPath.isNotEmpty)
                   Container(
                     margin: const EdgeInsets.only(bottom: 14),
                     padding: const EdgeInsets.symmetric(
@@ -1613,7 +2187,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: SelectableText(
-                            '${i18n.t("已自动保存至服务端", "Auto-saved on Server")}: ${_telemetry.savedServerPath}',
+                            '${i18n.t("已上传保存至服务端", "Uploaded & Saved on Server")}: $_uploadedServerPath',
                             style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -1781,26 +2355,30 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                       fontSize: 13, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
-                SegmentedButton<LangPref>(
-                  segments: [
-                    ButtonSegment(
-                      value: LangPref.system,
-                      icon: const Icon(Icons.settings_suggest_rounded, size: 18),
-                      label: Text(i18n.t('跟随系统', 'Follow System')),
-                    ),
-                    const ButtonSegment(
-                      value: LangPref.zh,
-                      icon: Icon(Icons.translate_rounded, size: 18),
-                      label: Text('简体中文'),
-                    ),
-                    const ButtonSegment(
-                      value: LangPref.en,
-                      icon: Icon(Icons.language_rounded, size: 18),
-                      label: Text('English'),
-                    ),
-                  ],
-                  selected: {widget.langPref},
-                  onSelectionChanged: (set) => widget.onSetLangPref(set.first),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SegmentedButton<LangPref>(
+                    segments: [
+                      ButtonSegment(
+                        value: LangPref.system,
+                        icon: const Icon(Icons.settings_suggest_rounded,
+                            size: 18),
+                        label: Text(i18n.t('跟随系统', 'Follow System')),
+                      ),
+                      const ButtonSegment(
+                        value: LangPref.zh,
+                        icon: Icon(Icons.translate_rounded, size: 18),
+                        label: Text('简体中文'),
+                      ),
+                      const ButtonSegment(
+                        value: LangPref.en,
+                        icon: Icon(Icons.language_rounded, size: 18),
+                        label: Text('English'),
+                      ),
+                    ],
+                    selected: {widget.langPref},
+                    onSelectionChanged: (set) => widget.onSetLangPref(set.first),
+                  ),
                 ),
                 const SizedBox(height: 18),
                 Text(
@@ -1809,26 +2387,31 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                       fontSize: 13, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
-                SegmentedButton<ThemeMode>(
-                  segments: [
-                    ButtonSegment(
-                      value: ThemeMode.system,
-                      icon: const Icon(Icons.brightness_auto_rounded, size: 18),
-                      label: Text(i18n.t('跟随系统', 'Follow System')),
-                    ),
-                    ButtonSegment(
-                      value: ThemeMode.light,
-                      icon: const Icon(Icons.light_mode_rounded, size: 18),
-                      label: Text(i18n.t('日间模式', 'Light')),
-                    ),
-                    ButtonSegment(
-                      value: ThemeMode.dark,
-                      icon: const Icon(Icons.dark_mode_rounded, size: 18),
-                      label: Text(i18n.t('夜间模式', 'Dark')),
-                    ),
-                  ],
-                  selected: {widget.themeMode},
-                  onSelectionChanged: (set) => widget.onSetThemeMode(set.first),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SegmentedButton<ThemeMode>(
+                    segments: [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        icon: const Icon(Icons.brightness_auto_rounded,
+                            size: 18),
+                        label: Text(i18n.t('跟随系统', 'Follow System')),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.light,
+                        icon: const Icon(Icons.light_mode_rounded, size: 18),
+                        label: Text(i18n.t('日间模式', 'Light')),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.dark,
+                        icon: const Icon(Icons.dark_mode_rounded, size: 18),
+                        label: Text(i18n.t('夜间模式', 'Dark')),
+                      ),
+                    ],
+                    selected: {widget.themeMode},
+                    onSelectionChanged: (set) =>
+                        widget.onSetThemeMode(set.first),
+                  ),
                 ),
               ],
             ),
@@ -1892,6 +2475,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
               Expanded(
                 child: Text(
                   title,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11.5,
@@ -1906,25 +2490,46 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              color: accent,
-              letterSpacing: -0.3,
+          SizedBox(
+            height: 24,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: accent,
+                    letterSpacing: -0.3,
+                    fontFeatures: const [ui.FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
             ),
           ),
-          const SizedBox(height: 3),
-          Text(
-            sub,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11,
-              color: Theme.of(context)
-                  .colorScheme
-                  .onSurface
-                  .withValues(alpha: 0.55),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 28,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Text(
+                sub,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.25,
+                  fontFeatures: const [ui.FontFeature.tabularFigures()],
+                  color: Theme.of(context)
+                      .colorScheme
+                      .onSurface
+                      .withValues(alpha: 0.58),
+                ),
+              ),
             ),
           ),
         ],
@@ -1954,6 +2559,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     required String subtitle,
   }) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
@@ -1965,7 +2571,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
           child: Icon(icon, size: 19, color: color),
         ),
         const SizedBox(width: 11),
-        Expanded(
+        Flexible(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2122,4 +2728,112 @@ class _TelemetryWaveformPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _TelemetryWaveformPainter oldDelegate) => true;
+}
+
+// -----------------------------------------------------------------------------
+// Custom Wireless Radio Waveform Painter (RSSI/RSRP dBm, PHY Mbps, Jitter ms)
+// -----------------------------------------------------------------------------
+
+class _WirelessWaveformPainter extends CustomPainter {
+  final List<double> rssiSeries;
+  final List<double> phyMbpsSeries;
+  final List<double> busyLoadSeries;
+  final bool isDark;
+
+  _WirelessWaveformPainter({
+    required this.rssiSeries,
+    required this.phyMbpsSeries,
+    required this.busyLoadSeries,
+    required this.isDark,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = isDark
+          ? Colors.white.withValues(alpha: 0.06)
+          : Colors.black.withValues(alpha: 0.06)
+      ..strokeWidth = 1;
+
+    for (var i = 1; i <= 3; i++) {
+      final y = size.height * i / 4;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    // Normalize RSSI/RSRP from [-115 dBm .. -35 dBm] -> [0.0 .. 1.0]
+    final rssiNorm = rssiSeries
+        .map((v) => ((v - (-115.0)) / 80.0).clamp(0.05, 1.0))
+        .toList();
+
+    double maxPhy = 100.0;
+    for (final v in phyMbpsSeries) {
+      if (v > maxPhy) maxPhy = v;
+    }
+    maxPhy *= 1.15;
+    final phyNorm = phyMbpsSeries
+        .map((v) => (v / maxPhy).clamp(0.0, 1.0))
+        .toList();
+
+    // Busy load is 0..100 %
+    final busyNorm = busyLoadSeries
+        .map((v) => (v / 100.0).clamp(0.0, 1.0))
+        .toList();
+
+    _drawNormalized(canvas, size, phyNorm, const Color(0xFF3B82F6),
+        fillAlpha: 0.10, strokeWidth: 1.8);
+    _drawNormalized(canvas, size, rssiNorm, const Color(0xFF10B981),
+        fillAlpha: 0.18, strokeWidth: 2.2);
+    _drawNormalized(canvas, size, busyNorm, const Color(0xFFF59E0B),
+        fillAlpha: 0.14, strokeWidth: 2.2);
+  }
+
+  void _drawNormalized(
+    Canvas canvas,
+    Size size,
+    List<double> normValues,
+    Color color, {
+    double fillAlpha = 0.15,
+    double strokeWidth = 2.0,
+  }) {
+    if (normValues.length < 2) return;
+    final path = Path();
+    final fillPath = Path();
+    final n = normValues.length;
+    for (var i = 0; i < n; i++) {
+      final x = size.width * i / math.max(n - 1, 1);
+      final y = size.height * (1.0 - normValues[i] * 0.92);
+      if (i == 0) {
+        path.moveTo(x, y);
+        fillPath.moveTo(x, size.height);
+        fillPath.lineTo(x, y);
+      } else {
+        path.lineTo(x, y);
+        fillPath.lineTo(x, y);
+      }
+    }
+    if (fillAlpha > 0) {
+      fillPath.lineTo(size.width, size.height);
+      fillPath.close();
+      final fillPaint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            color.withValues(alpha: fillAlpha),
+            color.withValues(alpha: 0.0),
+          ],
+        ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+      canvas.drawPath(fillPath, fillPaint);
+    }
+    final linePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(path, linePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _WirelessWaveformPainter oldDelegate) => true;
 }

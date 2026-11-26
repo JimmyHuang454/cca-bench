@@ -1,0 +1,46 @@
+{
+  "group": "scenario-wired",
+  "description": "Curated real-world residential broadband, policer, WAN/LFN, and datacenter scenarios",
+  "scenarios": [
+    {
+      "name": "home_duplex",
+      "trace": "home_duplex.csv",
+      "description": "Asymmetric residential broadband (~48/96 Mbps, evening congestion & micro-jitter)"
+    },
+    {
+      "name": "home_ack_aggregation",
+      "trace": "home_ack_aggregation.csv",
+      "description": "DOCSIS/Wi-Fi reverse-path ACK aggregation (60 Mbps up, 20 ms periodic ACK Hold + burst)"
+    },
+    {
+      "name": "policer_hardcap",
+      "trace": "policer_hardcap.csv",
+      "description": "Bufferless ISP Policer cap (72->36 Mbps, queue=0) transitioning to 200-pkt shaper"
+    },
+    {
+      "name": "wan_shallow_buffer",
+      "trace": "wan_shallow_buffer.csv",
+      "description": "Shallow-buffer WAN (72-120 Mbps, RTT 50 ms, 96 KB / 64 pkts ~0.13 BDP)"
+    },
+    {
+      "name": "wan_bufferbloat_2mb",
+      "trace": "wan_bufferbloat_2mb.csv",
+      "description": "Bufferbloated CPE (24-36 Mbps, RTT 30 ms, 2 MB / 1365 pkts > 15 BDP)"
+    },
+    {
+      "name": "wan_random_loss_1pct",
+      "trace": "wan_random_loss_1pct.csv",
+      "description": "LFN 1% random physical loss (120 Mbps, RTT 90 ms, 1 MB / 680 pkts queue)"
+    },
+    {
+      "name": "wan_intercontinental_lfn",
+      "trace": "wan_intercontinental_lfn.csv",
+      "description": "Intercontinental LFN (120-240 Mbps, RTT 160 ms, 6 MB / 4000 pkts ~1.25 BDP)"
+    },
+    {
+      "name": "dc_microburst_shallow",
+      "trace": "dc_microburst_shallow.csv",
+      "description": "Datacenter/edge shallow switch (480->120 Mbps microbursts, RTT 2 ms, 64 pkts queue)"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,10,25,64,"浅队列 WAN: 120 Mbps / 25 ms(RTT=50ms,BDP=500包) / 仅 96 KB(64包)队列"
+0,D,20,25,200,下行: 240 Mbps / 25 ms / 200 包
+4000,U,6,25,,背景流竞争降至 72 Mbps (6 包/ms)
+8000,U,10,25,,竞争退场恢复 120 Mbps (10 包/ms)
+12000,B,0,,,周期结束行

@@ -66,11 +66,11 @@ SIMULATION_SIGNATURE = '182f37063e9dd6a695b65af9d5419d7aaf98dcf7571b4f8f237a4973
 
 def result_directory(directory: Path) -> Path:
     resolved = directory.resolve()
-    for base_name in ('lines', 'lines_v2'):
+    for base_name in ('lines', 'wired'):
         try:
             relative = resolved.relative_to((ROOT / 'datasets' / base_name).resolve())
             if relative.parts:
-                prefix = RESULTS_DIR if base_name == 'lines' else (RESULTS_DIR / 'v2')
+                prefix = RESULTS_DIR if base_name == 'lines' else (RESULTS_DIR / 'wired')
                 if resolved.is_file() and relative.suffix.lower() == '.csv':
                     return prefix / relative.with_suffix('')
                 return prefix / relative
@@ -382,7 +382,7 @@ def main() -> int:
                                'duration_s': scenario['duration_s'], 'status': 'failed', 'error': ''}
                         files = scenario['files']
                         stop_s = scenario['duration_s'] if wk == 'bulk' else WORKLOAD_MAX_SIMULATION_S
-                        profile_arg = '--profile=lines_v2' if scenario.get('is_v2') else '--profile=lines'
+                        profile_arg = '--profile=wired' if scenario.get('is_v2') else '--profile=lines'
                         cmd = [
                             str(BINARY), profile_arg, f'--lineFile={files["line"]}',
                             f'--stopTime={stop_s}', f'--ccs={cc}', f'--run={repeat}',

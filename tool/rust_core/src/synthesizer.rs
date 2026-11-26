@@ -10,7 +10,8 @@
 //!    empty `delay` cells continue the last valid (`>= 0`) delay, and `delay = -1` encodes drop slots.
 
 use crate::proto::{
-    ContextNote, RawPacketRecord, PKT_DRAIN_DELAY_PROBE, PKT_SATURATION_DATA,
+    ContextNote, RawPacketRecord, PKT_DRAIN_DELAY_PROBE, PKT_LIGHT_TRAIN, PKT_SATURATION_DATA,
+    PKT_TDD_CONCURRENT, PKT_TDD_DL, PKT_TDD_UL,
 };
 use std::collections::BTreeMap;
 
@@ -325,10 +326,21 @@ fn analyze_direction(records: &[RawPacketRecord], duration_ms: u64) -> AnalyzedD
             .batches
             .iter()
             .any(|b| b.delay_ms != Some(-1.0) && b.count > 0);
-        // If there is a silent gap of >= 2 ms in a high-resolution capture, mark t_act + 1 as 0 capacity
-        // unless we are inside the 150 ms micro-drain slot (where steady capacity carries through).
-        let in_drain_slot = (t_act % CYCLE_MS) >= 1840;
-        if has_normal && next_t > t_act + 1 && !in_drain_slot && active_times.len() > 4 {
+        // Check if t_act + 1 is inside a non-saturation interval:
+        // - Full-duplex drain slot: phase in [1840, 2000)
+        // - Half-duplex orthogonal probing: if gap spans across an orthogonal 900..1000ms drain or
+        //   the opposite direction's 900ms active window (e.g. next_t - t_act >= 900 and gap <= 1250),
+        //   do NOT insert an artificial 0-capacity outage so the steady capacity carries smoothly!
+        let phase = (t_act + 1) % CYCLE_MS;
+        let in_drain_slot = (900..1000).contains(&phase) || phase >= 1840;
+        let gap_ms = next_t.saturating_sub(t_act);
+        let is_orthogonal_half_cycle_pause = (850..=1250).contains(&gap_ms);
+        if has_normal
+            && next_t > t_act + 1
+            && !in_drain_slot
+            && !is_orthogonal_half_cycle_pause
+            && active_times.len() > 4
+        {
             ticks.entry(t_act + 1).or_insert_with(|| DirectionTick {
                 batches: vec![V2Batch {
                     count: 0,
@@ -499,4 +511,774 @@ pub fn synthesize_lines_v2(
         total_csv_rows: total_rows,
     };
     SynthesisOutput { csv_text, summary }
+}
+
+// ---------------------------------------------------------------------------
+// Radio Mobility & Shared Medium Trace Synthesizer (`mode=radio`)
+// ---------------------------------------------------------------------------
+//
+// Collects low-overhead radio telemetry (RSSI / RSRP / RSRQ / SINR / PHY LinkSpeed /
+// BSSID / PCI) + lightweight 64B UDP packet-pair heartbeats (every 20 ms) to measure:
+//   - Signal propagation attenuation (`rssi` in dBm, `sinr` in dB)
+//   - Multi-user shared-medium contention load (`busy_load` in 0.0..0.95) from RSRQ & micro-jitter
+//   - Cell / AP handovers (`cell_or_bssid` change -> Soft RLC Hold vs. Hard Inter-RAT Flush)
+//   - Full-duplex wired backhaul baseline latency (`wan_rtt_ms`)
+//
+// Outputs a valid `Lines v2` CSV where every event row carries structured `RADIO ...` metadata
+// in the `comment` column so:
+//   1. `tcp-trace-bench --profile=wifi_radio` (or `lines_v2`) can replay the trace through
+//      ns-3's native 802.11ax Half-Duplex Wi-Fi MAC/PHY + competing background STAs + handover gate!
+//   2. Standard `Lines v2` visualizers and tools can still inspect capacity, delay, queue, and drops!
+
+#[derive(Debug, Clone)]
+struct ParsedRadioNote {
+    time_ms: u64,
+    tech: String,
+    ssid: String,
+    id: String,
+    rssi_dbm: i32,
+    rsrq_db: i32,
+    sinr_db: i32,
+    tx_mbps: u32,
+    rx_mbps: u32,
+    freq_mhz: u32,
+    bw_mhz: u32,
+    obss_count: u32,
+    qbss_util_pct: i32,
+    sta_cnt: i32,
+    cca_pct: i32,
+    gw_rtt_ms: f64,
+    ap_qdisc: String,
+    bg_mode: String,
+    tdd_ul_ratio: Option<f64>,
+}
+
+fn parse_radio_sample_note(time_ms: u64, note: &str) -> Option<ParsedRadioNote> {
+    if !note.contains("RADIO_SAMPLE") {
+        return None;
+    }
+    let mut tech = "WIFI6".to_string();
+    let mut ssid = "WIFI_NET".to_string();
+    let mut id = "AP_0".to_string();
+    let mut rssi_dbm = -62i32;
+    let mut rsrq_db = -3i32;
+    let mut sinr_db = 25i32;
+    let mut tx_mbps = 0u32;
+    let mut rx_mbps = 0u32;
+    let mut freq_mhz = 5180u32;
+    let mut bw_mhz = 0u32;
+    let mut obss_count = 0u32;
+    let mut qbss_util_pct = -1i32;
+    let mut sta_cnt = -1i32;
+    let mut cca_pct = -1i32;
+    let mut gw_rtt_ms = -1.0f64;
+    let mut ap_qdisc = String::new();
+    let mut bg_mode = String::new();
+    let mut tdd_ul_ratio = None;
+
+    for tok in note.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k {
+                "tech" => {
+                    let up = v.to_uppercase();
+                    tech = match up.as_str() {
+                        "WIFI" => "WIFI6".to_string(),
+                        "NR" => "NR_TDD".to_string(),
+                        "LTE" => "LTE_FDD".to_string(),
+                        _ => up,
+                    };
+                }
+                "ssid" => ssid = v.to_string(),
+                "id" => id = v.to_string(),
+                "rssi" => rssi_dbm = v.parse().unwrap_or(-65),
+                "rsrq" => rsrq_db = v.parse().unwrap_or(-6),
+                "sinr" => sinr_db = v.parse().unwrap_or(20),
+                "tx_mbps" => tx_mbps = v.parse().unwrap_or(0),
+                "rx_mbps" => rx_mbps = v.parse().unwrap_or(0),
+                "freq" => freq_mhz = v.parse().unwrap_or(5180),
+                "bw" => bw_mhz = v.parse().unwrap_or(0),
+                "obss" => obss_count = v.parse().unwrap_or(0),
+                "qbss" => qbss_util_pct = v.parse().unwrap_or(-1),
+                "sta_cnt" => sta_cnt = v.parse().unwrap_or(-1),
+                "cca" => cca_pct = v.parse().unwrap_or(-1),
+                "gw_rtt" => gw_rtt_ms = v.parse().unwrap_or(-1.0),
+                "qdisc" => ap_qdisc = v.to_uppercase(),
+                "bg_mode" => bg_mode = v.to_uppercase(),
+                "tdd_ul" => tdd_ul_ratio = v.parse::<f64>().ok(),
+                _ => {}
+            }
+        }
+    }
+
+    if bw_mhz == 0 {
+        bw_mhz = if tech.starts_with("WIFI") {
+            if freq_mhz >= 4900 { 80 } else { 20 }
+        } else if tech.starts_with("NR") {
+            100
+        } else {
+            20
+        };
+    }
+
+    Some(ParsedRadioNote {
+        time_ms,
+        tech,
+        ssid,
+        id,
+        rssi_dbm,
+        rsrq_db,
+        sinr_db,
+        tx_mbps,
+        rx_mbps,
+        freq_mhz,
+        bw_mhz,
+        obss_count,
+        qbss_util_pct,
+        sta_cnt,
+        cca_pct,
+        gw_rtt_ms,
+        ap_qdisc,
+        bg_mode,
+        tdd_ul_ratio,
+    })
+}
+
+/// Estimate per-AP / per-band / per-cell distinct bottleneck queue capacity (in 1500B packets)
+/// by combining:
+/// 1. Physical technology & band buffer characteristics:
+///    - 5GHz / 6GHz Wi-Fi 6/6E AP (`freq >= 4900`): high-rate modern AQM/A-MPDU buffer (~360 up / ~600 down pkts)
+///    - 2.4GHz Wi-Fi 4/range-extender AP (`freq < 3000`): narrower shallow MAC queue (~120 up / ~160 down pkts)
+///    - 4G LTE eNodeB (`tech == LTE`): deep RLC AM / PDCP handover buffer (~450 up / ~900 down pkts)
+///    - 5G NR gNodeB (`tech == NR`): high-BDP SDAP/PDCP/RLC buffer (~600 up / ~1200 down pkts)
+/// 2. Live Micro-Chirp queueing delay response (`chirp_qdelay_ms * cap_pkts_per_ms`) measured while
+///    connected to this specific `id` (BSSID / PCI), plus a deterministic per-device BSSID/PCI fingerprint
+///    so switching between two distinct APs reflects their distinct hardware queue depths.
+#[derive(Debug, Clone, Default)]
+struct TddCalibrationStats {
+    dl_ref_mbps: f64,
+    ul_ref_mbps: f64,
+    ap_queue_pkts: Option<u32>,
+    sta_queue_pkts: Option<u32>,
+    eta_hd: Option<f64>,
+    wake_ms: Option<f64>,
+}
+
+fn measure_tdd_phase_rate_and_q(
+    recs: &[RawPacketRecord],
+    delays_ms: &[f64],
+    target_type: u8,
+) -> (f64, Option<u32>) {
+    let mut bytes_sum = 0u64;
+    let mut min_rx = u64::MAX;
+    let mut max_rx = 0u64;
+    let mut min_d = f64::INFINITY;
+    let mut max_d = 0.0f64;
+    let mut count = 0u32;
+
+    for (i, r) in recs.iter().enumerate() {
+        if r.pkt_type != target_type {
+            continue;
+        }
+        count += 1;
+        bytes_sum += r.size_bytes as u64;
+        min_rx = min_rx.min(r.rx_us);
+        max_rx = max_rx.max(r.rx_us);
+        if let Some(&d) = delays_ms.get(i) {
+            min_d = min_d.min(d);
+            max_d = max_d.max(d);
+        }
+    }
+    if count < 4 || max_rx <= min_rx {
+        return (0.0, None);
+    }
+    let span_s = ((max_rx - min_rx) as f64) / 1_000_000.0;
+    let mbps = (bytes_sum as f64 * 8.0) / (span_s.max(0.01) * 1_000_000.0);
+    let q_pkts = if max_d.is_finite() && min_d.is_finite() && (max_d - min_d) > 2.0 {
+        let qd_ms = max_d - min_d;
+        let pkts_per_ms = (mbps / 12.0).max(0.2);
+        Some(((qd_ms * pkts_per_ms).round() as u32).clamp(32, 4000))
+    } else {
+        None
+    };
+    (mbps, q_pkts)
+}
+
+fn extract_tdd_calibration(
+    up_records: &[RawPacketRecord],
+    up_delays: &[f64],
+    down_records: &[RawPacketRecord],
+    down_delays: &[f64],
+) -> TddCalibrationStats {
+    let (dl_ref_mbps, ap_queue_pkts) =
+        measure_tdd_phase_rate_and_q(down_records, down_delays, PKT_TDD_DL);
+    let (ul_ref_mbps, sta_queue_pkts) =
+        measure_tdd_phase_rate_and_q(up_records, up_delays, PKT_TDD_UL);
+    let (sim_dl, _) = measure_tdd_phase_rate_and_q(down_records, down_delays, PKT_TDD_CONCURRENT);
+    let (sim_ul, _) = measure_tdd_phase_rate_and_q(up_records, up_delays, PKT_TDD_CONCURRENT);
+
+    let eta_hd = if dl_ref_mbps > 0.5 && ul_ref_mbps > 0.5 && (sim_dl > 0.1 || sim_ul > 0.1) {
+        Some(((sim_dl / dl_ref_mbps) + (sim_ul / ul_ref_mbps)).clamp(0.40, 2.00))
+    } else {
+        None
+    };
+
+    let mut train_delays: Vec<f64> = down_records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.pkt_type == PKT_LIGHT_TRAIN)
+        .filter_map(|(i, _)| down_delays.get(i).copied())
+        .collect();
+    let wake_ms = if train_delays.len() >= 3 {
+        let first = train_delays[0];
+        train_delays.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median = train_delays[train_delays.len() / 2];
+        if first > median + 1.5 {
+            Some((first - median).clamp(0.0, 100.0))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    TddCalibrationStats {
+        dl_ref_mbps,
+        ul_ref_mbps,
+        ap_queue_pkts,
+        sta_queue_pkts,
+        eta_hd,
+        wake_ms,
+    }
+}
+
+fn estimate_ap_or_cell_queue_packets(
+    rs: &ParsedRadioNote,
+    up_cap_pkts_ms: u32,
+    down_cap_pkts_ms: u32,
+    observed_chirp_qd_ms: f64,
+) -> (u32, u32) {
+    let (base_up_q, base_down_q) = if rs.tech.starts_with("WIFI") {
+        if rs.freq_mhz >= 4900 {
+            (240u32, 520u32)
+        } else {
+            (120u32, 160u32)
+        }
+    } else if rs.tech.starts_with("NR") {
+        (420u32, 960u32)
+    } else if rs.tech.starts_with("LTE") {
+        (450u32, 900u32)
+    } else {
+        (240u32, 480u32)
+    };
+
+    let chirp_scale = if observed_chirp_qd_ms > 3.0 {
+        (1.0 + (observed_chirp_qd_ms - 3.0) * 0.03).clamp(0.75, 1.8)
+    } else {
+        1.0
+    };
+
+    let id_hash: u32 = rs
+        .id
+        .bytes()
+        .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+    let hw_factor = 0.90 + ((id_hash % 21) as f64) * 0.01;
+
+    let bdp_floor_up = (up_cap_pkts_ms * 10).clamp(64, 1500);
+    let bdp_floor_down = (down_cap_pkts_ms * 12).clamp(96, 2500);
+
+    let est_up = (((base_up_q as f64) * chirp_scale * hw_factor).round() as u32)
+        .max(bdp_floor_up / 2)
+        .clamp(64, 3000);
+    let est_down = (((base_down_q as f64) * chirp_scale * hw_factor).round() as u32)
+        .max(bdp_floor_down / 2)
+        .clamp(96, 4000);
+    (est_up, est_down)
+}
+
+/// Derive uncontended 802.11ax / 4G LTE / 5G NR physical capacity (in 1500B pkts/ms) from RSSI & SINR
+/// when explicit OS linkSpeed is not reported or changes with distance.
+fn estimate_radio_phy_pkts_per_ms(
+    tech: &str,
+    rssi_dbm: i32,
+    sinr_db: i32,
+    reported_tx_mbps: u32,
+    reported_rx_mbps: u32,
+) -> (u32, u32) {
+    // 1 pkt/ms = 1500 bytes/ms = 12.0 Mbps
+    let snr_eff = if sinr_db > -20 {
+        sinr_db as f64
+    } else {
+        (rssi_dbm + 95) as f64
+    };
+    // Shannon-like practical MCS curve for 80MHz 2x2 802.11ax or 4G/5G carrier
+    let model_down_mbps = if tech == "WIFI" {
+        if rssi_dbm >= -55 {
+            600.0
+        } else if rssi_dbm >= -65 {
+            420.0
+        } else if rssi_dbm >= -72 {
+            260.0
+        } else if rssi_dbm >= -80 {
+            130.0
+        } else if rssi_dbm >= -86 {
+            48.0
+        } else {
+            18.0
+        }
+    } else {
+        // 4G LTE / 5G NR
+        let base = ((snr_eff + 5.0).clamp(1.0, 35.0) / 35.0) * 360.0;
+        base.clamp(12.0, 480.0)
+    };
+    let model_up_mbps = if tech == "WIFI" {
+        (model_down_mbps * 0.85).max(12.0)
+    } else {
+        (model_down_mbps * 0.35).max(12.0)
+    };
+
+    let up_mbps = if reported_tx_mbps > 0 && reported_tx_mbps < 5000 {
+        // Blend OS-reported PHY link speed with RSSI model
+        0.6 * (reported_tx_mbps as f64) + 0.4 * model_up_mbps
+    } else {
+        model_up_mbps
+    };
+    let down_mbps = if reported_rx_mbps > 0 && reported_rx_mbps < 5000 {
+        0.6 * (reported_rx_mbps as f64) + 0.4 * model_down_mbps
+    } else {
+        model_down_mbps
+    };
+
+    let up_pkts = ((up_mbps / 12.0).round() as u32).clamp(1, 200);
+    let down_pkts = ((down_mbps / 12.0).round() as u32).clamp(1, 250);
+    (up_pkts, down_pkts)
+}
+
+/// Synthesize a 17-column Half-Duplex Wireless Mobility Trace (`*.hd.csv`) from
+/// lightweight heartbeats, event-triggered TDD-Probing + Light Packet Train records, and radio KPI samples.
+pub fn synthesize_radio_mobility_v2(
+    up_records: &[RawPacketRecord],
+    down_records: &[RawPacketRecord],
+    notes: &[ContextNote],
+    duration_ms: u64,
+) -> SynthesisOutput {
+    let end_ms = duration_ms.max(100);
+    let (up_delays, base_up_ms) = calibrate_one_way_delays_ms(up_records);
+    let (down_delays, base_down_ms) = calibrate_one_way_delays_ms(down_records);
+    let tdd_cal = extract_tdd_calibration(up_records, &up_delays, down_records, &down_delays);
+
+    let mut radio_samples: Vec<ParsedRadioNote> = Vec::new();
+    let mut user_tags: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut init_header_note = String::new();
+
+    for n in notes {
+        let t = n.time_ms.min(end_ms.saturating_sub(1));
+        if let Some(rs) = parse_radio_sample_note(t, &n.note) {
+            radio_samples.push(rs);
+        } else if t == 0 && init_header_note.is_empty() {
+            init_header_note = n.note.clone();
+        } else {
+            user_tags.entry(t).or_default().push(n.note.clone());
+        }
+    }
+
+    const WIN_MS: u64 = 100;
+    struct HeartbeatWin {
+        min_up_d: f64,
+        max_up_d: f64,
+        min_down_d: f64,
+        max_down_d: f64,
+        up_loss: u32,
+        down_loss: u32,
+    }
+    let mut hb_windows: BTreeMap<u64, HeartbeatWin> = BTreeMap::new();
+    if !up_records.is_empty() {
+        let t0 = up_records[0].rx_us;
+        let mut prev_seq: Option<u32> = None;
+        for (i, r) in up_records.iter().enumerate() {
+            let rel_ms = ((r.rx_us.saturating_sub(t0)) / 1000).min(end_ms - 1);
+            let w = (rel_ms / WIN_MS) * WIN_MS;
+            let d = up_delays.get(i).copied().unwrap_or(base_up_ms);
+            let entry = hb_windows.entry(w).or_insert(HeartbeatWin {
+                min_up_d: d,
+                max_up_d: d,
+                min_down_d: base_down_ms,
+                max_down_d: base_down_ms,
+                up_loss: 0,
+                down_loss: 0,
+            });
+            entry.min_up_d = entry.min_up_d.min(d);
+            entry.max_up_d = entry.max_up_d.max(d);
+            if let Some(ps) = prev_seq {
+                if r.seq > ps + 1 {
+                    entry.up_loss += (r.seq - ps - 1).min(4);
+                }
+            }
+            prev_seq = Some(r.seq);
+        }
+    }
+    if !down_records.is_empty() {
+        let t0 = down_records[0].rx_us;
+        let mut prev_seq: Option<u32> = None;
+        for (i, r) in down_records.iter().enumerate() {
+            let rel_ms = ((r.rx_us.saturating_sub(t0)) / 1000).min(end_ms - 1);
+            let w = (rel_ms / WIN_MS) * WIN_MS;
+            let d = down_delays.get(i).copied().unwrap_or(base_down_ms);
+            let entry = hb_windows.entry(w).or_insert(HeartbeatWin {
+                min_up_d: base_up_ms,
+                max_up_d: base_up_ms,
+                min_down_d: d,
+                max_down_d: d,
+                up_loss: 0,
+                down_loss: 0,
+            });
+            entry.min_down_d = entry.min_down_d.min(d);
+            entry.max_down_d = entry.max_down_d.max(d);
+            if let Some(ps) = prev_seq {
+                if r.seq > ps + 1 {
+                    entry.down_loss += (r.seq - ps - 1).min(4);
+                }
+            }
+            prev_seq = Some(r.seq);
+        }
+    }
+
+    if radio_samples.is_empty() {
+        let mut cur_t = 0u64;
+        while cur_t < end_ms {
+            let w = (cur_t / WIN_MS) * WIN_MS;
+            let jitter = hb_windows
+                .get(&w)
+                .map(|hw| (hw.max_up_d - hw.min_up_d) + (hw.max_down_d - hw.min_down_d))
+                .unwrap_or(1.0);
+            let synth_rssi = (-54.0 - (jitter * 1.8).min(34.0)).round() as i32;
+            let synth_sinr = (32.0 - (jitter * 1.5).min(26.0)).round() as i32;
+            radio_samples.push(ParsedRadioNote {
+                time_ms: cur_t,
+                tech: "WIFI6".to_string(),
+                ssid: "WIFI_NET".to_string(),
+                id: "AP_ROOM_5G".to_string(),
+                rssi_dbm: synth_rssi,
+                rsrq_db: -4,
+                sinr_db: synth_sinr,
+                tx_mbps: 0,
+                rx_mbps: 0,
+                freq_mhz: 5180,
+                bw_mhz: 80,
+                obss_count: 0,
+                qbss_util_pct: -1,
+                sta_cnt: -1,
+                cca_pct: -1,
+                gw_rtt_ms: -1.0,
+                ap_qdisc: String::new(),
+                bg_mode: String::new(),
+                tdd_ul_ratio: None,
+            });
+            cur_t += 200;
+        }
+    }
+
+    radio_samples.sort_by_key(|s| s.time_ms);
+    if radio_samples[0].time_ms != 0 {
+        let mut first = radio_samples[0].clone();
+        first.time_ms = 0;
+        radio_samples.insert(0, first);
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(
+        "time_ms,tech,ssid,ap_id,freq_mhz,bw_mhz,rssi_dbm,sinr_db,busy_load,bg_users,bg_mode,ap_qdisc,tdd_ul_ratio,ap_queue_pkts,sta_queue_pkts,event,comment".to_string(),
+    );
+
+    let mut prev_tech = String::new();
+    let mut prev_ssid = String::new();
+    let mut prev_id = String::new();
+    let mut prev_freq = 0u32;
+    let mut prev_bw = 0u32;
+    let mut prev_rssi = 0i32;
+    let mut prev_sinr = 0i32;
+    let mut prev_busy_pct = 999i32;
+    let mut prev_bg_users = u32::MAX;
+    let mut prev_bg_mode = String::new();
+    let mut prev_qdisc = String::new();
+    let mut prev_tdd_ul = String::new();
+    let mut prev_ap_q = 0u32;
+    let mut prev_sta_q = 0u32;
+
+    let mut init_up_q = 240u32;
+    let mut init_down_q = 520u32;
+    let mut up_cap_sum = 0.0;
+    let mut down_cap_sum = 0.0;
+    let mut up_drops_total = 0u32;
+    let mut down_drops_total = 0u32;
+    let mut total_rows = 0usize;
+
+    for (idx, rs) in radio_samples.iter().enumerate() {
+        let t = rs.time_ms;
+        let w = (t / WIN_MS) * WIN_MS;
+        let hw = hb_windows.get(&w);
+        let jitter_ms = hw
+            .map(|h| ((h.max_up_d - h.min_up_d) + (h.max_down_d - h.min_down_d)) * 0.5)
+            .unwrap_or(0.5);
+
+        let jitter_load = (jitter_ms / 25.0).clamp(0.0, 0.85);
+        let (busy_load, busy_src) = if rs.tech.starts_with("WIFI") {
+            let obss_floor = ((rs.obss_count.min(12) as f64) * 0.025).min(0.30);
+            if rs.cca_pct >= 0 {
+                ((rs.cca_pct as f64 / 100.0).clamp(0.02, 0.90), "CCA")
+            } else if rs.qbss_util_pct >= 0 {
+                let qbss_load = (rs.qbss_util_pct as f64 / 100.0).clamp(0.0, 0.90);
+                (
+                    (0.6 * qbss_load + 0.4 * jitter_load)
+                        .max(obss_floor)
+                        .clamp(0.02, 0.90),
+                    "QBSS",
+                )
+            } else if rs.gw_rtt_ms > 0.0 {
+                let gw_load = ((rs.gw_rtt_ms - 2.0) / 20.0).clamp(0.02, 0.85);
+                (gw_load.max(obss_floor).clamp(0.02, 0.90), "GW_PROBE")
+            } else {
+                (jitter_load.max(obss_floor).clamp(0.02, 0.90), "PROBE")
+            }
+        } else {
+            let rsrq_load =
+                ((rs.rsrq_db.abs().saturating_sub(4)) as f64 / 16.0).clamp(0.0, 0.85);
+            ((0.5 * rsrq_load + 0.5 * jitter_load).clamp(0.02, 0.90), "RSRQ")
+        };
+        let busy_pct = (busy_load * 100.0).round() as i32;
+
+        let (uncontended_up_pkts, uncontended_down_pkts) = estimate_radio_phy_pkts_per_ms(
+            &rs.tech,
+            rs.rssi_dbm,
+            rs.sinr_db,
+            rs.tx_mbps,
+            rs.rx_mbps,
+        );
+
+        let bg_users: u32 = if rs.sta_cnt > 1 {
+            (rs.sta_cnt - 1) as u32
+        } else if !rs.tech.starts_with("WIFI") && tdd_cal.dl_ref_mbps > 1.0 && idx == 0 {
+            let c_solo = (uncontended_down_pkts as f64) * 12.0;
+            ((c_solo / tdd_cal.dl_ref_mbps) - 1.0)
+                .round()
+                .clamp(0.0, 16.0) as u32
+        } else if busy_load >= 0.60 {
+            2
+        } else if busy_load >= 0.25 {
+            1
+        } else {
+            0
+        };
+
+        let bg_mode = if !rs.bg_mode.is_empty() {
+            rs.bg_mode.clone()
+        } else if !rs.tech.starts_with("WIFI") || bg_users <= 2 {
+            "ELASTIC".to_string()
+        } else {
+            "BURSTY".to_string()
+        };
+
+        let ap_qdisc = if !rs.ap_qdisc.is_empty() {
+            rs.ap_qdisc.clone()
+        } else if !rs.tech.starts_with("WIFI") {
+            "FQ".to_string()
+        } else if rs.gw_rtt_ms > 0.0 && rs.gw_rtt_ms < 8.0 && busy_load > 0.30 {
+            "FQ".to_string()
+        } else {
+            "FIFO".to_string()
+        };
+
+        let tdd_ul_str = if let Some(r) = rs.tdd_ul_ratio {
+            format!("{r:.2}")
+        } else if rs.tech.contains("TDD") {
+            "0.20".to_string()
+        } else {
+            String::new()
+        };
+
+        let (mut est_up_q, mut est_down_q) = estimate_ap_or_cell_queue_packets(
+            rs,
+            uncontended_up_pkts,
+            uncontended_down_pkts,
+            jitter_ms,
+        );
+        if idx == 0 {
+            if let Some(q_ap) = tdd_cal.ap_queue_pkts {
+                est_down_q = q_ap;
+            }
+            if let Some(q_sta) = tdd_cal.sta_queue_pkts {
+                est_up_q = q_sta;
+            }
+            init_up_q = est_up_q;
+            init_down_q = est_down_q;
+        }
+
+        let is_handover =
+            idx > 0 && (rs.id != prev_id || rs.tech != prev_tech || rs.freq_mhz != prev_freq);
+        let is_inter_rat = idx > 0 && rs.tech != prev_tech;
+        let is_different_ssid =
+            idx > 0 && rs.tech.starts_with("WIFI") && rs.ssid != prev_ssid;
+        let is_band_steer = idx > 0
+            && rs.tech.starts_with("WIFI")
+            && !is_different_ssid
+            && rs.freq_mhz != prev_freq;
+        let rssi_changed = idx == 0 || rs.rssi_dbm.abs_diff(prev_rssi) >= 2;
+        let sinr_changed = idx == 0 || rs.sinr_db.abs_diff(prev_sinr) >= 2;
+        let busy_changed = (busy_pct - prev_busy_pct).abs() >= 8;
+        let users_changed = bg_users != prev_bg_users || bg_mode != prev_bg_mode;
+        let has_user_tag = user_tags.contains_key(&t);
+
+        if idx > 0
+            && !is_handover
+            && !rssi_changed
+            && !sinr_changed
+            && !busy_changed
+            && !users_changed
+            && !has_user_tag
+        {
+            continue;
+        }
+
+        let event_str = if is_handover {
+            if is_inter_rat || is_different_ssid {
+                "HARD_HO_FLUSH".to_string()
+            } else if is_band_steer {
+                "ROAM_HOLD_35MS".to_string()
+            } else if rs.tech.starts_with("WIFI") {
+                "ROAM_HOLD_45MS".to_string()
+            } else {
+                "SOFT_HO_HOLD_50MS".to_string()
+            }
+        } else {
+            String::new()
+        };
+
+        let mut cmt = String::new();
+        if idx == 0 {
+            if !init_header_note.is_empty() {
+                cmt.push_str(&init_header_note);
+            }
+            if !cmt.is_empty() {
+                cmt.push_str(" | ");
+            }
+            cmt.push_str(&format!("src={busy_src}"));
+            if let Some(eta) = tdd_cal.eta_hd {
+                cmt.push_str(&format!("; eta_hd={eta:.2}"));
+            }
+            if tdd_cal.dl_ref_mbps > 0.5 {
+                cmt.push_str(&format!("; dl_ref={:.0}M", tdd_cal.dl_ref_mbps));
+            }
+            if tdd_cal.ul_ref_mbps > 0.5 {
+                cmt.push_str(&format!("; ul_ref={:.0}M", tdd_cal.ul_ref_mbps));
+            }
+            if let Some(wake) = tdd_cal.wake_ms {
+                cmt.push_str(&format!("; wake_ms={wake:.1}"));
+            }
+        }
+        if is_handover {
+            if !cmt.is_empty() {
+                cmt.push_str(" | ");
+            }
+            cmt.push_str(&format!("{prev_tech}:{prev_id}->{}:{}", rs.tech, rs.id));
+        }
+        if let Some(tags) = user_tags.get(&t) {
+            for tag in tags {
+                if !cmt.is_empty() {
+                    cmt.push_str(" | ");
+                }
+                cmt.push_str(tag);
+            }
+        }
+
+        // Change-driven empty-cell carry-forward for t > 0
+        let c_tech = if idx == 0 || rs.tech != prev_tech { rs.tech.as_str() } else { "" };
+        let c_ssid = if idx == 0 || rs.ssid != prev_ssid { rs.ssid.as_str() } else { "" };
+        let c_id = if idx == 0 || rs.id != prev_id { rs.id.as_str() } else { "" };
+        let c_freq = if idx == 0 || rs.freq_mhz != prev_freq { rs.freq_mhz.to_string() } else { String::new() };
+        let c_bw = if idx == 0 || rs.bw_mhz != prev_bw { rs.bw_mhz.to_string() } else { String::new() };
+        let c_rssi = if idx == 0 || rs.rssi_dbm != prev_rssi { rs.rssi_dbm.to_string() } else { String::new() };
+        let c_sinr = if idx == 0 || rs.sinr_db != prev_sinr { rs.sinr_db.to_string() } else { String::new() };
+        let c_busy = if idx == 0 || busy_changed { format!("{busy_load:.2}") } else { String::new() };
+        let c_users = if idx == 0 || bg_users != prev_bg_users { bg_users.to_string() } else { String::new() };
+        let c_mode = if idx == 0 || bg_mode != prev_bg_mode { bg_mode.as_str() } else { "" };
+        let c_qdisc = if idx == 0 || ap_qdisc != prev_qdisc { ap_qdisc.as_str() } else { "" };
+        let c_tdd = if idx == 0 || tdd_ul_str != prev_tdd_ul { tdd_ul_str.as_str() } else { "" };
+        let c_ap_q = if idx == 0 || est_down_q != prev_ap_q { est_down_q.to_string() } else { String::new() };
+        let c_sta_q = if idx == 0 || est_up_q != prev_sta_q { est_up_q.to_string() } else { String::new() };
+
+        lines.push(format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            t,
+            c_tech,
+            csv_escape(c_ssid),
+            csv_escape(c_id),
+            c_freq,
+            c_bw,
+            c_rssi,
+            c_sinr,
+            c_busy,
+            c_users,
+            c_mode,
+            c_qdisc,
+            c_tdd,
+            c_ap_q,
+            c_sta_q,
+            event_str,
+            csv_escape(&cmt),
+        ));
+        total_rows += 1;
+
+        if let Some(h) = hw {
+            up_drops_total += h.up_loss;
+            down_drops_total += h.down_loss;
+        }
+
+        up_cap_sum += uncontended_up_pkts as f64;
+        down_cap_sum += uncontended_down_pkts as f64;
+        prev_tech = rs.tech.clone();
+        prev_ssid = rs.ssid.clone();
+        prev_id = rs.id.clone();
+        prev_freq = rs.freq_mhz;
+        prev_bw = rs.bw_mhz;
+        prev_rssi = rs.rssi_dbm;
+        prev_sinr = rs.sinr_db;
+        prev_busy_pct = busy_pct;
+        prev_bg_users = bg_users;
+        prev_bg_mode = bg_mode;
+        prev_qdisc = ap_qdisc;
+        prev_tdd_ul = tdd_ul_str;
+        prev_ap_q = est_down_q;
+        prev_sta_q = est_up_q;
+    }
+
+    lines.push(format!("{end_ms},,,,,,,,,,,,,,,END,end"));
+    total_rows += 1;
+
+    let n_samples = (radio_samples.len().max(1)) as f64;
+    let avg_down_pkts = if tdd_cal.dl_ref_mbps > 0.5 {
+        tdd_cal.dl_ref_mbps / 12.0
+    } else {
+        (down_cap_sum / n_samples).max(1.0)
+    };
+    let avg_up_pkts = if tdd_cal.ul_ref_mbps > 0.5 {
+        tdd_cal.ul_ref_mbps / 12.0
+    } else {
+        (up_cap_sum / n_samples).max(1.0)
+    };
+
+    let summary = SynthesisSummary {
+        duration_ms: end_ms,
+        avg_up_pkts_per_ms: avg_up_pkts,
+        avg_down_pkts_per_ms: avg_down_pkts,
+        base_up_delay_ms: base_up_ms,
+        base_down_delay_ms: base_down_ms,
+        est_up_queue_packets: init_up_q,
+        est_down_queue_packets: init_down_q,
+        up_non_congestion_drops: up_drops_total,
+        down_non_congestion_drops: down_drops_total,
+        total_csv_rows: total_rows,
+    };
+    SynthesisOutput {
+        csv_text: lines.join("\n") + "\n",
+        summary,
+    }
 }

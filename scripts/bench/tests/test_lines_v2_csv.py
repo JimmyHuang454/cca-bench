@@ -21,7 +21,7 @@ class LinesV2FormatTests(unittest.TestCase):
         if not BINARY.is_file():
             self.skipTest('build tcp-trace-bench first')
         res = subprocess.run([
-            str(BINARY), '--profile=lines_v2', f'--lineFile={csv_path}',
+            str(BINARY), '--profile=wired', f'--lineFile={csv_path}',
             f'--defaultDelayMs={default_delay_ms}', f'--stopTime={stop_s}',
             '--ccs=cubic', '--segmentSize=1448', '--evalJson=1',
         ], text=True, capture_output=True, check=True)
@@ -30,7 +30,7 @@ class LinesV2FormatTests(unittest.TestCase):
     def test_01_multi_row_same_millisecond_and_delay_carry_forward(self):
         """Same-ms batches (1,2,20 / 1,1,30 / 1,1,-1) and empty delay carry-forward parse and simulate."""
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / 'lines_v2' / 'multi_batch.csv'
+            p = Path(tmp) / 'wired' / 'multi_batch.csv'
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(
                 'time,cap,delay,queue,comment\n'
@@ -85,7 +85,7 @@ class LinesV2FormatTests(unittest.TestCase):
     def test_03_dynamic_queue_shrink_and_drop_slots_in_ns3(self):
         """Verify dynamic queue shrink and delay=-1 slot drops trigger packet drops in ns-3."""
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / 'lines_v2' / 'queue_shrink.csv'
+            p = Path(tmp) / 'wired' / 'queue_shrink.csv'
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(
                 'time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue\n'
@@ -103,9 +103,9 @@ class LinesV2FormatTests(unittest.TestCase):
             res = self._run_ns3_v2(p, stop_s=1.0)
             self.assertGreater(res['drop_rate'], 0.0)
 
-    def test_04_sample_datasets_lines_v2_discover_and_simulate(self):
-        """Verify sample scenarios in datasets/lines_v2/sample/ discover and run in ns-3."""
-        sample_dir = ROOT / 'datasets' / 'lines_v2' / 'sample'
+    def test_04_sample_datasets_wired_discover_and_simulate(self):
+        """Verify sample scenarios in datasets/wired/sample/ discover and run in ns-3."""
+        sample_dir = ROOT / 'datasets' / 'wired' / 'sample'
         scenarios = lines_common.discover(sample_dir)
         self.assertGreaterEqual(len(scenarios), 2)
         for sc in scenarios:
@@ -117,7 +117,7 @@ class LinesV2FormatTests(unittest.TestCase):
     def test_05_hold_vs_drop_outage_and_per_slot_delay_physics(self):
         """Verify in ns-3 that Hold outage (queue=600) preserves packets while Drop outage (queue=0) drops them."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'lines_v2'
+            root = Path(tmp) / 'wired'
             root.mkdir(parents=True, exist_ok=True)
 
             # Scenario A: Soft outage (Hold) - cap=0 from 300..400ms, queue stays 600, burst release 40 pkts at 400ms
@@ -153,7 +153,7 @@ class LinesV2FormatTests(unittest.TestCase):
     def test_06_exact_same_ms_batches_base_rtt_and_loss_accounting(self):
         """Verify exact weighted base RTT and deterministic slot drop on 200,2,20 / 200,1,30 / 200,1,-1."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'lines_v2'
+            root = Path(tmp) / 'wired'
             root.mkdir(parents=True, exist_ok=True)
 
             # At t=200ms, the TCP flow has completed handshake and has queued packets at the gate:

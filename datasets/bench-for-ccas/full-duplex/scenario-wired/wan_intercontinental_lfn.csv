@@ -1,0 +1,6 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,20,80,4000,"跨洲长肥管道 LFN: 240 Mbps / 80 ms(RTT=160ms,BDP=3200包) / ~6 MB(4000包)队列"
+0,D,25,80,4000,下行: 300 Mbps / 80 ms / ~6 MB(4000包)队列
+6000,U,10,80,,跨海路由共享竞争回落至 120 Mbps (10 包/ms)
+12000,U,20,80,,背景流退出恢复 240 Mbps (20 包/ms)
+18000,B,0,,,周期结束行

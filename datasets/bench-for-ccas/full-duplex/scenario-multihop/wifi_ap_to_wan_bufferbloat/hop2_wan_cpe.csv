@@ -1,0 +1,6 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,3,15,1365,跳 2 重度 Bufferbloat 宽带 CPE: 36 Mbps / 15 ms / 2 MB(1365包)队列
+0,D,10,15,680,跳 2 下行: 120 Mbps / 15 ms / 1 MB(680包)
+5000,U,2,15,,晚高峰窄带拥挤降至 24 Mbps
+8000,U,3,15,,恢复 36 Mbps
+12000,B,0,,,结束行

@@ -4,7 +4,9 @@ pub mod engine;
 pub mod proto;
 pub mod synthesizer;
 
-use crate::engine::{run_capture_client, CaptureConfig, ClientSessionHandle, LiveTelemetry};
+use crate::engine::{
+    run_capture_client, upload_csv_to_server, CaptureConfig, ClientSessionHandle, LiveTelemetry,
+};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::sync::atomic::AtomicBool;
@@ -76,6 +78,10 @@ pub extern "C" fn trace_client_start(
             } else {
                 Some(s)
             }
+        },
+        wireless_mode: {
+            let s = cstr_to_string(initial_note);
+            s.contains("mode=wireless") || s.contains("duplex=radio")
         },
     };
 
@@ -168,7 +174,32 @@ pub extern "C" fn trace_client_poll_json() -> *mut c_char {
     CString::new(json).unwrap_or_default().into_raw()
 }
 
-/// Free a C-string returned by `trace_client_poll_json`.
+/// Upload a reviewed CSV string to the Trace Server manually.
+/// Returns "OK <saved_path>" or "ERR <reason>" as a C-string (free with `trace_string_free`).
+#[no_mangle]
+pub extern "C" fn trace_client_upload_csv(
+    server_addr: *const c_char,
+    password: *const c_char,
+    category: *const c_char,
+    dataset: *const c_char,
+    scenario: *const c_char,
+    csv_text: *const c_char,
+) -> *mut c_char {
+    let srv = cstr_to_string(server_addr);
+    let pwd = cstr_to_string(password);
+    let cat = cstr_to_string(category);
+    let ds = cstr_to_string(dataset);
+    let sc = cstr_to_string(scenario);
+    let csv = cstr_to_string(csv_text);
+
+    let msg = match upload_csv_to_server(&srv, &pwd, &cat, &ds, &sc, &csv) {
+        Ok(path) => format!("OK {path}"),
+        Err(err) => format!("ERR {err}"),
+    };
+    CString::new(msg).unwrap_or_default().into_raw()
+}
+
+/// Free a C-string returned by `trace_client_poll_json` or `trace_client_upload_csv`.
 #[no_mangle]
 pub extern "C" fn trace_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -399,6 +430,7 @@ mod tests {
             max_rate_mbps: 24,
             bind_ip: None,
             initial_note: Some("Windows_Ethernet_1Gbps".to_string()),
+            wireless_mode: false,
         };
         let handle = Arc::new(ClientSessionHandle {
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -416,6 +448,7 @@ mod tests {
         let saved_path = srv_thread.join().unwrap();
 
         assert!(saved_path.is_file(), "Server must save Lines v2 CSV automatically");
+        assert!(saved_path.to_string_lossy().ends_with(".fd.csv"));
         assert_eq!(tel.saved_server_path, saved_path.to_string_lossy());
         let csv_content = fs::read_to_string(&saved_path).unwrap();
         assert!(csv_content.starts_with("time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment\n"));
@@ -423,5 +456,153 @@ mod tests {
         assert!(csv_content.trim_end().ends_with(",0,0,,,,,end"));
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_radio_mobility_synthesizer_multi_user_and_handover() {
+        use crate::proto::{ContextNote, RawPacketRecord, PKT_DRAIN_DELAY_PROBE};
+        use crate::synthesizer::synthesize_radio_mobility_v2;
+
+        let recs = vec![
+            RawPacketRecord {
+                seq: 1,
+                pkt_type: PKT_DRAIN_DELAY_PROBE,
+                cycle_id: 0,
+                size_bytes: 64,
+                tx_us: 1000,
+                rx_us: 10_000,
+                rtt_echo_us: 18_000,
+            },
+            RawPacketRecord {
+                seq: 2,
+                pkt_type: PKT_DRAIN_DELAY_PROBE,
+                cycle_id: 0,
+                size_bytes: 64,
+                tx_us: 500_000,
+                rx_us: 509_000,
+                rtt_echo_us: 18_000,
+            },
+        ];
+
+        let notes = vec![
+            ContextNote {
+                time_ms: 0,
+                note: "ANDROID | preset=5G_SA_outdoor | duplex=radio".to_string(),
+            },
+            ContextNote {
+                time_ms: 0,
+                note: "RADIO_SAMPLE tech=WIFI ssid=HomeMesh id=AP_Room_5G rssi=-50 rsrq=-3 sinr=34 tx_mbps=600 rx_mbps=866 freq=5180 bw=80 sta_cnt=2 qdisc=FIFO".to_string(),
+            },
+            ContextNote {
+                time_ms: 500,
+                note: "RADIO_SAMPLE tech=WIFI ssid=HomeMesh id=AP_Hall_24G rssi=-64 rsrq=-5 sinr=20 tx_mbps=72 rx_mbps=144 freq=2412 bw=20".to_string(),
+            },
+            ContextNote {
+                time_ms: 1000,
+                note: "RADIO_SAMPLE tech=NR_TDD id=PCI_108 rssi=-82 rsrq=-12 sinr=16 tx_mbps=48 rx_mbps=120 freq=3500 bw=100 tdd_ul=0.20".to_string(),
+            },
+        ];
+
+        let out = synthesize_radio_mobility_v2(&recs, &recs, &notes, 2000);
+        assert!(out.csv_text.starts_with(
+            "time_ms,tech,ssid,ap_id,freq_mhz,bw_mhz,rssi_dbm,sinr_db,busy_load,bg_users,bg_mode,ap_qdisc,tdd_ul_ratio,ap_queue_pkts,sta_queue_pkts,event,comment\n"
+        ));
+        assert!(out.csv_text.contains("ROAM_HOLD_35MS"));
+        assert!(out.csv_text.contains("HARD_HO_FLUSH"));
+        assert!(out.csv_text.contains(",END,end\n"));
+    }
+
+    #[test]
+    fn test_wireless_tdd_probing_eta_hd_and_17col_carry_forward() {
+        use crate::proto::{
+            ContextNote, RawPacketRecord, PKT_LIGHT_TRAIN, PKT_TDD_CONCURRENT, PKT_TDD_DL,
+            PKT_TDD_UL,
+        };
+        use crate::synthesizer::synthesize_radio_mobility_v2;
+
+        let mut up_recs = Vec::new();
+        let mut down_recs = Vec::new();
+        // Phase 1 DL-only saturation: 20 pkts over 100 ms (~2.4 Mbps synthetic, 10 ms queueing ramp -> ~2 pkts)
+        for i in 0..20u32 {
+            let tx_us = (i as u64) * 5_000;
+            let q_us = (i as u64) * 500;
+            down_recs.push(RawPacketRecord {
+                seq: i + 1,
+                pkt_type: PKT_TDD_DL,
+                cycle_id: 0,
+                size_bytes: 1472,
+                tx_us,
+                rx_us: tx_us + 2_000 + q_us,
+                rtt_echo_us: 4_000,
+            });
+        }
+        // Light packet train: first packet has +8 ms wake-up spike
+        for i in 0..6u32 {
+            let tx_us = 750_000 + (i as u64) * 2_000;
+            let spike_us = if i == 0 { 8_000 } else { 0 };
+            down_recs.push(RawPacketRecord {
+                seq: 100 + i,
+                pkt_type: PKT_LIGHT_TRAIN,
+                cycle_id: 0,
+                size_bytes: 1000,
+                tx_us,
+                rx_us: tx_us + 2_000 + spike_us,
+                rtt_echo_us: 4_000,
+            });
+        }
+        // Phase 3 UL-only saturation
+        for i in 0..20u32 {
+            let tx_us = 850_000 + (i as u64) * 5_000;
+            let q_us = (i as u64) * 300;
+            up_recs.push(RawPacketRecord {
+                seq: i + 1,
+                pkt_type: PKT_TDD_UL,
+                cycle_id: 0,
+                size_bytes: 1472,
+                tx_us,
+                rx_us: tx_us + 2_000 + q_us,
+                rtt_echo_us: 4_000,
+            });
+        }
+        // Phase 4b concurrent window: both DL & UL drop to ~42% -> eta_hd ~ 0.84
+        for i in 0..8u32 {
+            let tx_us = 1_750_000 + (i as u64) * 12_000;
+            down_recs.push(RawPacketRecord {
+                seq: 200 + i,
+                pkt_type: PKT_TDD_CONCURRENT,
+                cycle_id: 0,
+                size_bytes: 1472,
+                tx_us,
+                rx_us: tx_us + 3_000,
+                rtt_echo_us: 6_000,
+            });
+            up_recs.push(RawPacketRecord {
+                seq: 200 + i,
+                pkt_type: PKT_TDD_CONCURRENT,
+                cycle_id: 0,
+                size_bytes: 1472,
+                tx_us,
+                rx_us: tx_us + 3_000,
+                rtt_echo_us: 6_000,
+            });
+        }
+
+        let notes = vec![
+            ContextNote {
+                time_ms: 0,
+                note: "RADIO_SAMPLE tech=WIFI6 ssid=HomeWiFi id=AP_1 freq=5180 bw=80 rssi=-48 sinr=34 qbss=12 sta_cnt=2 qdisc=FIFO".to_string(),
+            },
+            ContextNote {
+                time_ms: 1000,
+                note: "RADIO_SAMPLE tech=WIFI6 ssid=HomeWiFi id=AP_1 freq=5180 bw=80 rssi=-65 sinr=22 qbss=12 sta_cnt=2 qdisc=FIFO".to_string(),
+            },
+        ];
+
+        let out = synthesize_radio_mobility_v2(&up_recs, &down_recs, &notes, 2000);
+        assert!(out.csv_text.contains("eta_hd="), "Expected eta_hd in comment:\n{}", out.csv_text);
+        assert!(out.csv_text.contains("wake_ms="), "Expected wake_ms in comment:\n{}", out.csv_text);
+        // Second row at t=1000 should carry forward unchanged columns (tech/ssid/ap_id/freq/bw empty!)
+        let row_1000 = out.csv_text.lines().find(|l| l.starts_with("1000,")).unwrap();
+        assert!(row_1000.starts_with("1000,,,,,,-65,22,"), "Carry-forward failed: {row_1000}");
     }
 }

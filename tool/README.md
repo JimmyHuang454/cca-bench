@@ -1,315 +1,127 @@
-# 实地网络链路轨迹采集与 `Lines v2` 精细化仿真系统设计方案
+# 解耦两跳网络采集与 ns-3 联合仿真系统 (`datasets/wireless/` $\times$ `datasets/wired/`)
 
-本文档详细阐述面向 `tcp-trace-bench`（ns-3 与 Linux 内核拥塞控制评测框架）的 **新一代逐槽位链路轨迹规范（`Lines v2`）** 以及 **跨平台实地链路采集系统（`Flutter + Rust`，支持 Android 与 Windows 直连自建 Server 自动落盘）** 的完整技术方案。
+本目录 (`tool/`) 提供一套跨平台（**Android / Windows / macOS / Linux**）的实地网络轨迹采集与自动合成落盘工具链，采用 **「无线移动轨迹」与「全双工有线链路」彻底解耦** 的架构：
 
----
-
-## 目录
-
-1. [背景：传统网络 Trace 采集与回放的五大失真问题](#一背景传统网络-trace-采集与回放的五大失真问题)
-2. [`Lines v2` 现代逐槽位（Slot-Level）纯数字轨迹规范](#二lines-v2-现代逐槽位slot-level纯数字轨迹规范)
-3. [核心物理问题是如何通过具体例子解决的？](#三核心物理问题是如何通过具体例子解决的)
-4. [实地测量方案：如何准确测出容量、微延迟、非拥塞丢包与动态队列？](#四实地测量方案如何准确测出容量微延迟非拥塞丢包与动态队列)
-5. [系统架构：`Flutter (Android + Windows) + Rust + 自建鉴权 Server`](#五系统架构flutter-android--windows--rust--自建鉴权-server)
-6. [方案优缺点与工程权衡分析](#六方案优缺点与工程权衡分析)
-7. [实施路线图](#七实施路线图)
+- **第一部分：`datasets/wireless/`（纯无线空口移动轨迹）**
+  - 拿着手机进出房间、在多人共用 Wi-Fi 咖啡馆/会议室、或在高铁/高速/地铁中零流量采集真实无线电状态（`SSID / BSSID / 频段 / RSSI / RSRP / RSRQ / SINR / 物理协商速率 / 多人空口忙占率 busy_load / AP 独立队列 / 软硬漫游切换`）。
+- **第二部分：`datasets/wired/`（纯全双工有线逐槽位轨迹）**
+  - 用 PC/Mac 网线或手机 Type-C 转 RJ45 有线网卡全双工实测路由器 WAN 口到公网 Server 的逐毫秒发包槽位（`1500B packets`）、同毫秒多批次延迟、`-1` 精确丢包槽位与动态队列深度。
+- **ns-3 两跳自由组合仿真 ($M \times N$)**：
+  - 采一次无线移动轨迹，可在 ns-3 中任意接入不同有线网线轨迹（家庭 100M 光猫、校园网晚高峰、跨国 150ms 高延迟有线回程等）进行物理级联合仿真！
 
 ---
 
-## 一、背景：传统网络 Trace 采集与回放的五大失真问题
+## 一、快速上手 (Quick Start)
 
-在评估现代拥塞控制算法（如 Copa、Copa-Auto、BBRv1/v2/v3、CUBIC 等）时，学界普遍采用以 **Mahimahi / Pantheon** 或 **分段常数带宽（Piecewise-Constant Rate，即旧版 `Lines v1`）** 为代表的 Trace 驱动仿真。然而，将传统方法用于现代 5G/4G 蜂窝网络、Wi-Fi 6/7 以及复杂有线接入网时，存在 **5 个严重的物理失真问题**：
-
-### 问题 1：毫秒内“平均速率”抹杀了无线微突发与同毫秒包间延迟差异
-- **真实物理现象**：5G/4G 采用 TDD 时隙调度与 HARQ（混合自动重传），Wi-Fi 采用 CSMA/CA 争用与 A-MPDU 帧聚合。在同一个第 `1 ms` 内被调度的 3 个数据包：
-  - 前 2 个包可能在首传时直接通过空口，单向延迟为 `20 ms`；
-  - 第 3 个包可能遭遇底层 L2 HARQ 重传或跨传输块切分，虽然占用了该毫秒的调度配额，但出空口时多花了一个重传周期，单向延迟变为 `30 ms`。
-- **传统方案的缺陷**：
-  - **旧版分段速率 CSV**：规定时间戳必须严格递增（`t_i > t_{i-1}`），1 毫秒只能写 1 行，只能把所有包抹平为相同的平均速率和单一延迟。
-  - **经典 Mahimahi**：虽然按毫秒记录发包机会（PDO），但延迟由外部静态 `mm-delay` 控制，无法为同一毫秒内的不同包赋予不同延迟。
-
-### 问题 2：将“探测流自致排队延迟（Bufferbloat）”误当作“基础传播延迟”
-- **真实物理现象**：测量链路最大容量（Capacity）必须发送饱和流（Saturator）打满瓶颈缓冲区；此时测得的端到端 RTT 实际上是：
-  $$\text{RTT}_{\text{measured}}(t) = \text{RTT}_{\text{base}}(t) + \text{QueueingDelay}_{\text{self}}(t)$$
-- **传统方案的缺陷**：若在饱和测速的同时直接把测得的 Ping/包延迟写进 Trace 的 `delay` 列，回放时仿真器会**叠加两次排队延迟**（Trace 里自带的假排队延迟 + 仿真器自身瓶颈队列的真排队延迟），导致对延迟敏感的算法（如 Copa、Vegas、BBR）彻底误判。
-
-### 问题 3：分不清“物理信道非拥塞丢包”与“缓冲区溢出拥塞丢包”
-- **真实物理现象**：饱和探测流打满路由器或基站队列后，必然产生大量的**尾丢弃（Buffer Overflow Loss）**；与此同时，无线弱网、Wi-Fi 碰撞或卫星波束切换会产生**非拥塞物理丢包（Channel/Random Loss）**。
-- **传统方案的缺陷**：
-  - 如果把探测期的总丢包率写进 Trace，回放时 TCP 流量会遭受“仿真器队列满丢一次 + 信道错误模型再随机丢一次”的双重惩罚；
-  - 如果像旧版 `MahimahiGate` 一样干脆把 `loss` 硬编码为 `0`，又完全丢失了无线弱网、Wi-Fi 干扰等关键的非拥塞丢包场景，也无法指定“第 1 ms 的第 4 个包精准丢弃”。
-
-### 问题 4：将瓶颈缓冲区大小（`queue`）当成全局静态常数，且无法区分断流时的 `Hold` 与 `Drop`
-- **真实物理现象**：
-  - **动态队列（Time-Varying Queue）**：当手机从室内 Wi-Fi（家用路由器浅缓冲，如 `100` 个包）走出大楼切换到 5G 基站（PDCP/RLC 深缓冲，如 `1200` 个包），或者在不同基站间切换、与其他用户动态共享基站缓存时，瓶颈队列深度会随时间剧烈跳变！当队列容量缩小时，滞留在原队列尾部的存量包会被截断丢弃（Shrink Drop）。
-  - **两种截然不同的断流（Outage）**：短暂信号遮挡或软切换时，4G/5G RLC AM 层会把包**缓存住（Hold）**并在信号恢复瞬间突发吐出；而进电梯或硬切换掉线时，底层会**直接清空队列并丢弃所有到达包（Drop/Flush）**。旧版静态 `--queueBytes` 完全无法刻画这两种动态过程。
-
-### 问题 5：单向孤立测速忽略了半双工无线争用与 ACK 压缩
-- **真实物理现象**：在 Wi-Fi（CSMA/CA 半双工）和 TDD 蜂窝网中，TCP 数据方向（上行）与 TCP ACK 方向（下行）共享空口时隙。单向裸测 UDP 测出的带宽虚高，且无法反映双向同时传输时反向 ACK 遭受的排队延迟与 ACK 压缩（ACK Compression）。
-
----
-
-## 二、`Lines v2` 现代逐槽位（Slot-Level）纯数字轨迹规范
-
-为彻底解决上述五大问题，我们设计了全新的 **`Lines v2` 规范**（不保留旧版带单位字符串的历史包袱）。
-
-### 1. 四大核心设计原则
-
-1. **纯数字、零单位（Strictly Unitless Numbers）**：
-   - 废除一切 `mbps`、`kbps`、`ms`、`s`、`kb`、`%` 等字母单位后缀；
-   - 所有数值单元格只允许出现纯数字（整数或小数），C++ (`ns-3`) 与 Python/Rust 直接按原生数值解析，零换算误差、零歧义、解析速度提升 10 倍以上。
-2. **统一以“标准数据包数（Packets，1 包 = 1500 Bytes）”为容量与队列量纲**：
-   - 发包容量 `cap` 与队列大小 `queue` 全部以 `1500 Bytes` 标准包个数为单位（1 包/ms = `1500 B/ms` = `12 Mbps`），与底层逐包到达时间戳（PDO）实现 **1:1 零损映射**。
-3. **支持同毫秒多行（`t_i >= t_{i-1}`）逐批次精细控制**：
-   - 允许同一毫秒 `time` 连续出现多行，按行顺序向该毫秒的**发包槽位队列（Slot FIFO）**注入不同延迟或丢包属性的发包批次。
-4. **极简编码：`delay = -1` 即丢包，留空 `""` 即延续上一有效状态**：
-   - 无需专门的 `loss` 列！当 `delay == -1` 时，代表该行槽位是**丢包槽位（Drop Slot）**；
-   - 当 `delay` 留空时，自动延续该方向上一条 `delay >= 0` 的有效单向延迟（`-1` 丢包行不会覆盖记住的有效延迟），大幅节省存储空间。
-
-### 2. 标准列定义表（共 8 个列名，按需选用）
-
-表头不区分大小写，列顺序任意。支持**对称简写列（`cap, delay, queue`）**与**上下行独立列（`up_cap, down_cap, up_delay, down_delay, up_queue, down_queue`）**：
-
-| 列名 | 必填/可选 | 纯数字物理量纲（无单位后缀） | 取值语义与留空（`""`）延续规则 |
-| :--- | :--- | :--- | :--- |
-| **`time`** | **必填** | **整数毫秒（`ms`）**<br>非负整数 `0, 1, 2, ...` | **允许非递减（`t_i >= t_{i-1}`）**：<br>- `t_i == t_{i-1}`：向当前毫秒追加新的一批具有独立延迟/丢包属性的发包槽位；<br>- `t_i > t_{i-1}`：推进到新的毫秒时刻，末行标定场景结束时刻 `end_ms`。 |
-| **`cap`**<br>**`up_cap`**<br>**`down_cap`** | **必填**<br>（须覆盖双方向） | **发包数（`packets`）**<br>1 包 = `1500 Bytes`<br>非负整数或小数 | - **同毫秒多行（`t_i == t_{i-1}`）**：各行向该方向当前毫秒的槽位队列**依次追加** `cap` 个包的发送机会；<br>- **跨毫秒（`t_i > t_{i-1}`）**：设定从 `t_i` 开始每毫秒发放的稳态槽位包数（直到下一时间戳更新）；<br>- **留空 `""`**：在同毫秒追加行中留空代表本行不向该方向追加槽位（`0`）；在跨毫秒行中留空代表延续上一毫秒的稳态 `cap`。 |
-| **`delay`**<br>**`up_delay`**<br>**`down_delay`** | 可选 | **单向传播延迟（`ms`）**<br>或 **`-1`（丢包标记）** | - **`>= 0`（非负整数/小数）**：消耗本行这批槽位的数据包，出队后经历 `delay` 毫秒到达接收端，并**更新该方向的 `last_valid_delay`**；<br>- **`-1`（精确丢包槽位）**：消耗本行这批槽位的数据包**直接被丢弃（Drop）**！且**不改变 `last_valid_delay`**；<br>- **留空 `""`**：数据包正常放行，单向延迟**自动延续上一条 `>= 0` 的 `last_valid_delay`**（若 `t=0` 未填则用默认 `10` ms）。 |
-| **`queue`**<br>**`up_queue`**<br>**`down_queue`** | 可选 | **瓶颈缓冲区最大包数（`packets`）**<br>1 包 = `1500 Bytes`<br>非负整数 | - **正数 `Q`**：将当前时刻该方向的瓶颈队列上限设为 `Q * 1500` 字节，并更新 `last_queue`；若当前已排队字节 `> Q * 1500`，立即从队尾截断丢弃多余包（Shrink Drop）；<br>- **`0`**：队列容量设为 `0`（若同时 `cap = 0`，则立即清空 Flush 存量排队包，模拟硬切换/断网丢包）；<br>- **留空 `""`**：**自动延续上一次设置的 `last_queue`**（若 `t=0` 未填则按场景平均 BDP 自动定标）。 |
-| **`comment`** | 可选 | 自由文本 | 记录物理事件（如 `5G_SA PCI=312 RSRP=-85dBm`、`handover`、`end`），仿真器忽略。 |
-
----
-
-## 三、核心物理问题是如何通过具体例子解决的？
-
-下面通过 **4 个具体的 CSV 例子**，直观展示 `Lines v2` 如何用最简练的纯数字解决复杂的真实物理场景。
-
-### 例子 1：同毫秒内逐包差异化延迟、微重传与精确丢包（解决“问题 1 & 问题 3”）
-
-**物理场景**：
-在第 `1 ms`，无线基站共调度了 4 个上行数据包（`up_cap` 总计为 4）：
-- 前 **2 个包** 首传顺利通过，单向延迟为 **`20 ms`**；
-- 第 **3 个包** 遭遇底层无线 HARQ 重传，单向延迟变为 **`30 ms`**；
-- 第 **4 个包** 空口校验失败被丢弃（**丢包**）；
-- 到了第 `2 ms`，基站正常发送 **3 个包**，单向延迟延续刚才的 **`30 ms`**。
-
-**`Lines v2` CSV 写法**：
-```csv
-time,cap,delay,queue
-0,0,20,500
-1,2,20,
-1,1,30,
-1,1,-1,
-2,3,,
-60000,0,,
+### 1. 启动自建鉴权 Server (`trace-server`)
+```bash
+cd tool
+make build-rust
+make run-server LISTEN=0.0.0.0:9527 PASSWORD=copa-trace-secret
 ```
+服务端会自动根据客户端所选模式，将采集合成的结果落盘到：
+- 无线移动轨迹：`datasets/wireless/<数据集>/<场景名>.csv`
+- 全双工有线轨迹：`datasets/wired/<数据集>/<场景名>.csv`
 
-**仿真器在 `t = 1 ms` 和 `t = 2 ms` 的精确执行过程**：
-1. **`t = 0 ms`**：初始化基础单向延迟 `last_valid_delay = 20` ms，瓶颈缓冲区上限 `500` 个包（750 KB）。
-2. **`t = 1 ms`**（共有 3 行 `time == 1`，门控按顺序建立槽位队列 `[(2包, 20ms), (1包, 30ms), (1包, Drop)]`）：
-   - TCP 发送端已发出的包在瓶颈缓冲区排队：$P_1, P_2, P_3, P_4, P_5, \dots$
-   - **第 1 批槽位 `(2, 20)`**：从队头取出 $P_1, P_2$，安排在 `1 + 20 = 21 ms` 送达接收端；`last_valid_delay` 记为 `20`。
-   - **第 2 批槽位 `(1, 30)`**：从队头取出 $P_3$，安排在 `1 + 30 = 31 ms` 送达接收端；`last_valid_delay` 更新为 `30`。
-   - **第 3 批槽位 `(1, -1)`**：从队头取出 $P_4$，看到 `delay == -1`，**直接将 $P_4$ 丢弃**（计入信道非拥塞丢包）！注意此时 `last_valid_delay` **依然保持 `30` 不变**。
-   - *注：如果 `t = 1 ms` 时队列里只有 2 个包（TCP 发送窗口很小），则 $P_1, P_2$ 消耗掉前 2 个槽位后队列已空，剩下的 `(1, 30)` 和 `(1, -1)` 槽位在 `1 ms` 结束时自动作废，绝不留到 `2 ms`！*
-3. **`t = 2 ms`**：
-   - 行 `2,3,,` 中 `delay` 和 `queue` 均留空，自动延续 `last_valid_delay = 30` ms 和 `last_queue = 500` 包；从队头取出 $P_5, P_6, P_7$ 按 `30 ms` 延迟送达。
+### 2. 启动跨平台客户端 (`Flutter App` 或 `trace-client` CLI)
+- **macOS 桌面端一键运行**：`cd tool && make run-macos`
+- **Android 真机调试**：`cd tool && make build-android-rust && cd flutter_app && flutter run`
+- **Android 发布版 APK**：`cd tool && make build-android-apk`
+- **命令行 CLI 快速采集**：
+  ```bash
+  # 采集无线移动轨迹 -> datasets/wireless/field_wifi/room_walk.csv
+  ./rust_core/target/release/trace-client \
+    --server 127.0.0.1:9527 --password copa-trace-secret \
+    --dataset field_wifi --scenario room_walk --duration-ms 15000 --wireless
 
----
+  # 采集全双工有线轨迹 -> datasets/wired/field_wired/home_fiber.csv
+  ./rust_core/target/release/trace-client \
+    --server 127.0.0.1:9527 --password copa-trace-secret \
+    --dataset field_wired --scenario home_fiber --duration-ms 30000 --wired
+  ```
 
-### 例子 2：区分无线软切换（RLC 缓存 `Hold`）与进电梯硬断网（清空队列 `Drop`）（解决“问题 4”）
+### 3. 在 ns-3 中自由组合重放
+```bash
+# 1) 两跳联合仿真：第一跳 802.11ax 半双工无线移动 + 第二跳全双工有线逐槽位回程
+./ns3/ns-3/build/scratch/ns3-dev-tcp-wifi-bench-optimized \
+  --wirelessTrace=datasets/wireless/sample/wifi_room_to_4g_walk.csv \
+  --wiredTrace=datasets/wired/sample/home_100m_fiber.csv \
+  --cc=copa_auto_nc
 
-**物理场景**：
-一条 48 Mbps（每毫秒 `4` 个包）、单向延迟 `10 ms`、缓冲区 `600` 个包的 5G 链路：
-- 在 **`t = 10000 ms`（第 10 秒）**：手机经过天桥遮挡发生 **80 ms 的基站软切换（Hold 型断流）**。空口暂停发包（`cap = 0`），但基站 RLC 层缓存未清空（`queue` 保持 `600`），期间到达的包在队列里保序等待，到 `10080 ms` 信号恢复且头 `1 ms` 突发吐出 `20` 个缓存包，随后恢复每毫秒 `4` 个包。
-- 在 **`t = 30000 ms`（第 30 秒）**：手机走进无信号电梯发生 **2 秒的硬断网（Drop 型断流）**。不仅空口断流（`cap = 0`），且底层连接断开、队列瞬间清空（`queue = 0`），所有存量包与断流期到达的包全部被丢弃；到 `32000 ms` 出电梯重新连上 4G（每毫秒 `2` 个包、延迟升至 `22 ms`、4G 基站队列变为 `300` 个包）。
+# 2) 仅跑无线移动轨迹（第二跳使用默认理想 10Gbps + serverDelayMs 有线）
+./ns3/ns-3/build/scratch/ns3-dev-tcp-wifi-bench-optimized \
+  --wirelessTrace=datasets/wireless/sample/wifi_room_to_4g_walk.csv \
+  --serverDelayMs=10 --cc=copa_auto_nc
 
-**`Lines v2` CSV 写法**：
-```csv
-time,cap,delay,queue,comment
-0,4,10,600,5G normal: 4 pkts/ms (48Mbps), 10ms delay, 600 pkts queue
-10000,0,,,soft_outage_hold: cap=0 but queue stays 600 (packets buffered in RLC)
-10080,20,,,rlc_burst_release: 20 buffered pkts released in 1ms
-10081,4,,,back to steady 4 pkts/ms
-30000,0,-1,0,hard_outage_drop: cap=0 and queue=0 flushes all queued packets immediately
-32000,2,22,300,recover_on_4G: 2 pkts/ms (24Mbps), 22ms delay, 300 pkts queue
-60000,0,,,end
-```
-
-**为什么这样设计极其优雅？**
-完全不需要引入任何复杂的字符串状态机指令，仅凭 **`queue` 保持不变（Hold）** 与 **`queue = 0`（Drop/Flush）** 的纯数字变化，就在物理模型上 100% 还原了软切换缓存与硬断网丢包！
-
----
-
-### 例子 3：Wi-Fi 到 5G 切换时的“队列收缩截断丢包（Queue Shrink Drop）”与时变非拥塞误码
-
-**物理场景**：
-- `0 ~ 20s`：下载大文件时处于大缓冲光猫/5G 下（`cap = 6`，`delay = 12`，`queue = 1000` 个包 = 1.5 MB）。BBR 或 CUBIC 此时在队列里排了 `500` 个包。
-- `20s`：路径切换到浅缓冲路由器（`cap = 2`，`delay = 18`，**`queue` 骤降为 `150` 个包**），且伴随弱网随机丢包（每隔几个毫秒出现一次 `delay = -1` 的丢包槽位）。
-
-**`Lines v2` CSV 写法**：
-```csv
-time,up_cap,up_delay,up_queue,down_cap,down_delay,down_queue,comment
-0,6,12,1000,10,10,1000,deep buffer 1000 pkts
-20000,2,18,150,5,12,300,handover to shallow buffer 150 pkts (350 excess pkts immediately tail-dropped!)
-20050,1,18,,5,,,20050ms: 1 pkt delivered + 1 pkt wireless loss below
-20050,1,-1,,,,,20050ms: 2nd slot is wireless channel loss
-20051,2,18,,,,,20051ms: back to 2 pkts/ms
-60000,0,,,0,,,end
+# 3) 单独跑全双工有线逐槽位评测（支持 run_trace_bench.py 批量矩阵评测）
+./ns3/ns-3/build/scratch/tcp-trace-bench/ns3-dev-tcp-trace-bench-optimized \
+  --profile=wired \
+  --lineFile=datasets/wired/sample/home_100m_fiber.csv \
+  --stopTime=5 --ccs=copa_auto_v3_nc --evalJson=1
 ```
 
 ---
 
-## 四、实地测量方案：如何准确测出容量、微延迟、非拥塞丢包与动态队列？
+## 二、解耦两跳架构图
 
-为了从真实的无线（5G/4G/Wi-Fi）和有线（以太网）环境中采集出上述高保真 `Lines v2` 数据，我们不能使用 TCP（如 `iperf3` TCP，其吞吐受限于特定拥塞控制算法自身降窗，测不出信道真实发送机会），也不能使用传统 100% 连续死发 UDP 的粗糙脚本。
+```mermaid
+flowchart LR
+    subgraph Hop1["第一部分：无线空口移动轨迹 (datasets/wireless/)"]
+        W_COL["手机零流量采集<br/>• SSID / BSSID / 频段 / RSSI / PHY速率<br/>• 4G/5G PCI / RSRP / RSRQ / SINR<br/>• 多人忙占率 busy_load & AP独立队列"]
+        W_CSV[("datasets/wireless/*.csv")]
+        W_COL --> W_CSV
+    end
 
-我们设计了 **“双工脉冲饱和 + 微排空探测（Duplex Pulsed-Saturation with Micro-Drain）”** 测量算法：
+    subgraph Hop2["第二部分：全双工有线链路轨迹 (datasets/wired/)"]
+        L_COL["PC / Type-C网口全双工脉冲饱和采集<br/>• 逐毫秒 up_cap / down_cap (1500B包)<br/>• 同毫秒多批次 delay & -1丢包槽位<br/>• 动态光猫/路由器队列 up_queue/down_queue"]
+        L_CSV[("datasets/wired/*.csv")]
+        L_COL --> L_CSV
+    end
 
+    subgraph NS3["ns-3 两跳组合引擎 (tcp-wifi-bench)"]
+        STA["Node 0: 手机 STA"] <-->|"Hop 1: 原生 802.11ax 半双工 MAC/PHY<br/>+ 背景争用 STA + 动态 AP 队列<br/>(--wirelessTrace)"| AP["Node 1: 路由器 AP"]
+        AP <-->|"Hop 2: 全双工有线逐槽位门控<br/>(MahimahiGate)<br/>(--wiredTrace)"| SRV["Node 2: 公网 Server"]
+    end
+
+    W_CSV --> STA
+    L_CSV --> SRV
 ```
-发包速率
-  ▲
-  │   ◄─── 1850 ms 闭环饱和探测期 (1.25x 接收速率) ───►◄─ 150 ms 排空槽 ─►
-  │   ┌──────────────────────────────────────────────┐                  ┌─────────────────────
-  │   │  测逐毫秒真实发包数 cap(t)                    │                  │
-  │   │  测满载最大排队延迟 Δd_max -> 反推 queue(t)   │  仅发64B高优探测包 │  下一 2s 探测周期...
-  │   │  在队列未满段 & 排空段识别真信道丢包 (delay=-1) │  排空瓶颈队列，锚定 │
-  │   │  同时反向发送 1:40 模拟 ACK 流测反向争用       │  真实基础 delay(t)│
-  └───┴──────────────────────────────────────────────┴──────────────────┴────────────────────► 时间 t
-      0 ms                                         1850 ms            2000 ms
-```
-
-### 1. 四大核心物理量的解耦提取算法
-
-#### (1) 单向时钟频偏消除（Convex-Hull Clock Skew Calibration）
-- **难点**：手机/Windows 客户端与 Linux 服务器的系统时钟不仅存在固定偏差（Offset），晶振还存在每秒几十微秒的线性频偏（Clock Skew）。如果不消除频偏，60 秒后测出的单向延迟会漂移数毫秒。
-- **解决**：
-  - 对全周期所有高优延迟探测包的原始收发时间差 $\tilde{d}_i = t_{\text{rx}, i} - t_{\text{tx}, i}$，提取每个排空槽（Drain Slot）底部的极小值锚点序列；
-  - 采用 **下凸包线性规划拟合（Lower Convex Hull Fitting）** 求出精确的线性时钟频偏斜率 $\alpha$ 与初始偏移 $\beta$，结合排空槽的最小往返耗时 $\text{RTT}_{\min}$，还原出亚毫秒精度的真实单向传输耗时 $D_i$。
-
-#### (2) 基础传播延迟 `delay(t)` 与自致排队延迟 `qdelay(t)` 的剥离
-- **解决**：
-  - 在每个 2 秒周期的 **150 ms 排空槽（Drain Slot）** 内，饱和流暂停，瓶颈缓冲区在几十毫秒内迅速排空，64B 探测包的单向耗时直接跌落至**当前物理位置的无排队基础传播延迟 $d_{\text{base}}(t)$**（如 14.2 ms）。
-  - 在 **1850 ms 饱和期** 内，每个 1500B 数据包 $i$ 的实测单向耗时 $D_i$ 包含了队列排队延迟 $q_i$ 和该包自身的空口微重传抖动 $\delta_{\text{air}, i}$：
-    $$D_i = d_{\text{base}}(t) + q_i + \delta_{\text{air}, i}$$
-  - 合成器通过追踪已到达包与在途包（In-Flight）的排空斜率，剥离由前面探测包积压引起的排队分量 $q_i$，保留**真实的传播基础延迟 $d_{\text{base}}(t)$ + 单包空口重传增量 $\delta_{\text{air}, i}$** 写入 CSV 的 `delay` 列！
-  - **效果**：如果同一毫秒到达的第 3 个包在空口多经历了一次 10 ms 的 HARQ 重传，它的 $\delta_{\text{air}, i} = +10\text{ ms}$，合成器就会精准输出 `1,2,20` 和 `1,1,30`！
-
-#### (3) 物理非拥塞丢包（`delay = -1`）与拥塞溢出丢包的精确区分
-- **难点**：饱和探测必然导致队列尾丢弃，如何确保不把尾丢弃误记为 `delay = -1`？
-- **解决**：每个探测包携带严格递增的 32 位序号 `seq`。当接收端发现序号缺失（例如收到 `seq = 102` 和 `seq = 104`，缺失 `103`）时，检查 `seq = 102, 104` 到达时刻的**瞬时排队延迟 $q(t)$ 与队列水位**：
-  - **判定为【物理信道非拥塞丢包】的条件**：缺失发生在 **排空槽期**、**饱和起步爬坡期**，或当时的瞬时排队延迟 $q(t) < 0.35 \times \Delta q_{\max}$（即**瓶颈缓冲区远未满载，绝不可能是队列溢出尾丢弃**），亦或伴随基站切换/信号跌落事件。
-    $\implies$ 合成器在该毫秒直接写入一行 **`time, 1, -1`**（精确丢包槽位）！
-  - **判定为【拥塞缓冲区溢出丢包】的条件**：缺失发生在排队延迟已经顶到该周期的天花板 $q(t) \approx \Delta q_{\max}$ 时。
-    $\implies$ **不写入 `delay = -1`**（交给仿真器自己的瓶颈队列去自然溢出），而是用这一时刻的排队深度去标定下面的 **`queue(t)`**！
-
-#### (4) 时变瓶颈缓冲区容量 `queue(t)` 的动态反推
-- **解决**：在每个 2 秒探测周期 $k$ 中，当饱和流将瓶颈队列压至满载出现溢出丢包点时，通过双指标交叉定标该周期的真实物理队列包数 $Q^{(k)}$：
-  1. **最大排队排空包数法**：统计从出现满载丢包时刻 $t_{\text{drop}}$ 开始，在排空期内所有已入队包全部排空到达接收端的实际包数，或由最大排队延迟乘以排空期平均发包率：
-     $$Q_{\text{delay}}^{(k)} = \text{round}\left( \Delta q_{\max}^{(k)} \times \overline{\text{cap}}^{(k)} \right)$$
-  2. **飞行包数守恒法**：在刚触发尾丢弃的边界时刻，发送端已发出但尚未被接收端收到的在途包数（$\text{InFlightPkts}$）减去空口飞行管道容量（$\text{BDP}_{\text{pkts}} = \text{RTT}_{\text{base}} \times \overline{\text{cap}}$）：
-     $$Q_{\text{inflight}}^{(k)} = \text{InFlightPkts}(t_{\text{drop}}) - \text{BDP}_{\text{pkts}}^{(k)}$$
-  - 取两者的稳健融合值作为该周期的实测队列大小 `queue`（以 1500B 包数为单位）。一旦移动过程中发生基站切换或 Wi-Fi/5G 切换导致缓冲区大小改变超过阈值（如 $\ge 15\%$），立即在 CSV 对应毫秒行更新 `queue` 列！
 
 ---
 
-## 五、系统架构：`Flutter (Android + Windows) + Rust + 自建鉴权 Server`
+## 三、两类轨迹格式规范
 
-整套采集工具链存放在本仓库 `tool/` 目录下，采用 **Rust 核心引擎 + Flutter 跨平台 UI**，一套代码同时支持 **Android 手机端**（实地采 5G/4G/Wi-Fi/Type-C 有线）和 **Windows 桌面端**（实地采有线以太网/校园网/家庭宽带/PC Wi-Fi），采集后自动在自建 Linux Server 上合成并落盘到 `datasets/lines/`。
-
-```
-+---------------------------------------------------------------------------------------+
-|                   客户端 App: Flutter UI + Rust Core (Android & Windows)               |
-|                                                                                       |
-|  [Flutter UI 层]                                                                      |
-|  - Server 连接配置: 输入 Server IP:Port + 访问密码 (HMAC-SHA256 挑战鉴权)               |
-|  - 采集参数选择: 目标数据集目录(如 field-5g/field-wired)、场景名、时长、强制绑定网卡     |
-|  - 实时 60fps 仪表盘: 实时发包容量曲线、空载基础RTT vs 满载排队RTT、丢包点、实测Queue    |
-|                                          │                                            |
-|                               flutter_rust_bridge (FFI)                               |
-|                                          ▼                                            |
-|  [Rust 客户端探测核心 (client_engine)]                                                 |
-|  - 独立高优 OS 收发线程 (零 GC 停顿，微秒级确定性 Pacing)                               |
-|  - Android/Linux: SO_TIMESTAMPNS 内核驱动级纳秒收包时间戳 + Network.bindSocket 锁网卡   |
-|  - Windows: QueryPerformanceCounter (QPC) 硬件计时 + IP_UNICAST_IF 锁定有线/无线网卡    |
-|  - Android 物理层上下文采集: CellID/PCI、5G/4G制式、RSRP/SINR、Wi-Fi BSSID、GPS车速     |
-+------------------------------------------┬--------------------------------------------+
-                                           │
-                     1. TCP 控制与鉴权通道  │  2. UDP 全双工脉冲测量通道
-                        (HMAC 密码验证、    │     (1500B 饱和包 + 64B 高优延迟包
-                         回传日志、自动保存) │      + 反向伴随 ACK 探测流)
-                                           ▼
-+---------------------------------------------------------------------------------------+
-|                   自建服务端: Rust Trace Server (部署于 Linux 公网/内网主机)            |
-|                                                                                       |
-|  - 鉴权守卫: 验证客户端密码 Token，拒绝未授权连接，防止公网端口被盗刷流量                |
-|  - 高精度收发反射引擎: 开启 SO_TIMESTAMPNS 记录每个上行包到达内核网卡的精确纳秒时刻       |
-|  - 内置 Lines v2 合成器 (synthesizer):                                                |
-|    采集结束瞬间自动合并双端逐包日志 -> 凸包时钟校准 -> 提取逐毫秒 cap / 逐批次 delay /   |
-|    -1 丢包槽位 / 动态 queue -> 校验通过后直接自动写入服务器本地仓库:                     |
-|    copa-delta-repro/datasets/lines/<数据集目录>/<场景名>.csv                           |
-+---------------------------------------------------------------------------------------+
-```
-
-### 自动化采集与落盘工作流（零手动拷文件）
-
-1. **服务端启动**（在你的 Linux 服务器上）：
-   ```bash
-   trace-server \
-     --listen 0.0.0.0:9527 \
-     --password "your_secret_password" \
-     --lines-dir /path/to/copa-delta-repro/datasets/lines
-   ```
-2. **客户端（Android 手机或 Windows 电脑）一键开测**：
-   - 打开 App $\to$ 输入服务器 `IP:9527` 和密码（自动记住） $\to$ 选择网卡（如 Android `5G 蜂窝` / `Wi-Fi` / `USB 有线`，或 Windows `以太网 2.5GbE`）；
-   - 选择保存的目标子目录（如 `field-mobile`、`field-wifi`、`field-wired`）并输入场景名（如 `subway_line2_transfer`）；
-   - 点击 **【开始采集】**（如 60 秒）。
-3. **自动合成与直接开跑 Benchmark**：
-   - 60 秒倒计时结束瞬间，客户端自动通过已鉴权的 TCP 通道将本地逐包接收日志与物理事件（CellID/RSRP 切换点）上传给 `trace-server`；
-   - `trace-server` 在 0.5 秒内完成合成与 `Lines v2` 校验，**直接将 `<场景名>.csv` 写入服务器的 `datasets/lines/<子目录>/<场景名>.csv`**，并把合成预览与链路体检报告（平均容量、基础 RTT、实测队列包数、非拥塞丢包数）推回 App 界面展示；
-   - 你在服务器上无需任何转换，直接运行 `python3 scripts/bench/run_trace_bench.py` 即可用刚采集的真实场景评测所有 TCP 算法！
+- **第一跳纯无线移动轨迹规范**：参见 [datasets/wireless/FORMAT.md](file:///Users/qwe/Desktop/my/project/copa-delta-repro/datasets/wireless/FORMAT.md)
+  - 14 列：`time,tech,ssid,ap_id,freq_mhz,rssi_dbm,rsrq_db,sinr_db,tx_phy_mbps,rx_phy_mbps,busy_load,ap_queue_pkts,event,comment`
+  - 示例文件：[datasets/wireless/sample/wifi_room_to_4g_walk.csv](file:///Users/qwe/Desktop/my/project/copa-delta-repro/datasets/wireless/sample/wifi_room_to_4g_walk.csv)
+- **第二跳全双工有线逐槽位轨迹规范**：参见 [datasets/wired/FORMAT.md](file:///Users/qwe/Desktop/my/project/copa-delta-repro/datasets/wired/FORMAT.md)
+  - 纯数字 8 列：`time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment`
+  - 示例文件：[datasets/wired/sample/home_100m_fiber.csv](file:///Users/qwe/Desktop/my/project/copa-delta-repro/datasets/wired/sample/home_100m_fiber.csv)、[slot_delay_and_drop.csv](file:///Users/qwe/Desktop/my/project/copa-delta-repro/datasets/wired/sample/slot_delay_and_drop.csv)、[handover_hold_vs_drop.csv](file:///Users/qwe/Desktop/my/project/copa-delta-repro/datasets/wired/sample/handover_hold_vs_drop.csv)
 
 ---
 
-## 六、方案优缺点与工程权衡分析
+## 四、核心设计亮点
 
-### 1. 核心优势（Advantages）
-
-| 维度 | 传统 Mahimahi / 旧版 `Lines v1` | 本方案（`Lines v2` + `Flutter & Rust` 脉冲饱和采集） |
-| :--- | :--- | :--- |
-| **时间与包级控制粒度** | 1 ms 内所有包延迟相同，无逐包丢包控制 | **同毫秒多行逐批次控制**：精确控制同 1 ms 内前 2 个包 `20ms`、第 3 个包 `30ms`、第 4 个包 `-1`（丢包） |
-| **解析性能与存储体积** | 充斥 `mbps`/`ms`/`kb` 字符串后缀，或者分成 `.up`/`.down`/`.delay` 多个碎片文件 | **单文件纯数字 + 空值延续**：无任何单位后缀，`-1` 合一表达丢包，留空延续上一有效延迟，文件体积缩小 60%，C++ 解析快 10 倍 |
-| **基础延迟 vs 自致排队** | 饱和测速时无法剥离 Bufferbloat，延迟失真严重 | **1850ms 饱和 + 150ms 微排空槽 + 凸包去频偏**：每 2 秒精准锚定无排队基础延迟，彻底杜绝双重排队 |
-| **丢包真实度** | 要么硬编码 `loss = 0`，要么把队列溢出混入随机丢包 | **基于队列水位的丢包分类**：仅将非满载期的真实无线误码写为 `delay = -1` 槽位，拥塞丢包交还给仿真队列 |
-| **瓶颈缓冲区（Queue）** | 全局猜一个静态常数（如 `auto = 1.5 BDP`） | **实测时变 `queue` 列（以包数为单位）**：真实反映基站切换、Wi-Fi 切 5G 时的缓冲区跳变与队列收缩截断丢包 |
-| **跨平台与工程自动化** | 依赖 Linux 命令行手工脚本、手动 SCP 拷文件转换 | **Android + Windows 统一 GUI**，Rust 内核级高精度时间戳，密码鉴权连接自建 Server，采完 **0 秒自动落盘** |
-
-### 2. 局限性与工程权衡（Limitations & Trade-offs）
-
-1. **流量消耗（Cellular Data Usage）**：
-   - **缺点**：为了真实测出 5G/4G 信道的最大发包机会（Capacity）与基站缓冲区深度（Queue），探测流必须压满无线瓶颈。在 100 Mbps 的 5G 网络下采集 60 秒，大约会消耗 **600~750 MB** 手机流量；在 500 Mbps 下采集 60 秒约消耗 **3.5 GB** 流量。
-   - **缓解措施**：
-     - App 内置 **“最大探测速率封顶（Rate Cap，如限制最高探测 100 Mbps / 10 包/ms）”** 开关（因为评测拥塞控制时，30~100 Mbps 的动态波动段往往比几百兆的静态峰值更有价值）；
-     - 探测引擎采用 **$1.25\times$ 接收速率闭环自适应控速**，绝不盲目按固定高速发包，避免无意义的空口丢包浪费流量。
-2. **150 ms 微排空槽的容量插值权衡**：
-   - **缺点**：在每 2 秒周期的 150 ms 排空槽（占总时长 7.5%）内，为了排空队列测真实基础延迟 `delay`，主动暂停了 1500B 饱和包。这 150 ms 内的瞬时发包容量没有被直接压满测量。
-   - **缓解措施**：
-     - 合成器在生成 CSV 时，对 150 ms 排空槽内的 `cap` 采用 **前后邻域微突发纹理无缝克隆插值（Texture-Preserving Interpolation）**，既拿到了绝对真实的空载 `delay`，又不会在 CSV 里留下每 2 秒一次的人工容量凹坑；
-     - 同时 App 提供可选的 **“纯连续饱和 + 双连接旁路延迟探测模式”** 供有固定基础延迟的有线场景使用。
-3. **非 Root 手机无法直接读取基站内部硬件寄存器**：
-   - **缺点**：普通未 Root 的 Android 手机无法像高通 QXDM 专业路测仪那样直接读取基站 MAC 层每个 TTI（1 ms）的 RB 分配表，只能通过“接收端内核网卡驱动收到包的精确时间戳（`SO_TIMESTAMPNS`）”来观测空口交付结果。
-   - **为什么已经完全够用？**：对于 TCP 传输层而言，网卡驱动层看到的数据包交付时间序列、排队深度与丢包槽位，就是下层物理层与 MAC 层共同作用后的**完整等价信道传递函数**。
+1. **彻底消除半双工自干扰与「拥塞算法未打满」失真**：
+   - 无线跳不再通过双向满速打流测死锁带宽，而是由 **ns-3 原生 `802.11ax` 半双工 MAC/PHY** 根据拥塞控制算法当时的真实发包行为动态计算 CSMA/CA 争用、A-MPDU 聚合与退避；算法没打满时，空口自然宽裕。
+2. **多 AP / 多频段差异化队列与漫游交接**：
+   - `datasets/wireless/` 记录每个接入点（如 5GHz 主路由 `600` 包队列 vs. 2.4GHz 扩展器 `160` 包浅队列 vs. 4G 基站 `900` 包 RLC 队列）的 `ap_queue_pkts` 与切换事件（`ROAM_HOLD_35MS` / `SOFT_HO_HOLD_50MS` / `HARD_HO_FLUSH`），ns-3 在漫游瞬间实时缩放或清空 `FifoQueueDisc`。
+3. **Rust 原生双线程探测引擎（零外部依赖）**：
+   - 独立阻塞收包线程 + 独立纳秒级自旋对齐发包线程，规避异步定时器 1ms Tick 抖动，稳定跑满高吞吐有线全双工链路。
+4. **Flutter 3-Tab 跨平台工作台**：
+   - **Tab 0 `实时遥测`**：4 维 KPI + 实时波形 + 一键物理事件打标；
+   - **Tab 1 `合成预览与日志`**：自动识别 `datasets/wireless` 与 `datasets/wired` 两种 CSV，渲染 6 维体检卡、时间轴总览图与彩色语义徽章明细表；
+   - **Tab 2 `设置`**：统一管理 Server 地址/密码、语言/主题（默认跟随系统并自动记忆）、网卡绑定、场景预设与 `wireless / wired` 采集模式切换。
 
 ---
 
-## 七、实施路线图
+## 五、常用 Make 命令（在 `tool/` 目录下执行）
 
-1. **阶段一：全面升级仓库到 `Lines v2` 纯数字逐槽位规范**
-   - 更新 [`datasets/lines/FORMAT.md`](../datasets/lines/FORMAT.md) 规范文档；
-   - 重构 Python 解析器 [`scripts/bench/lines_common.py`](../scripts/bench/lines_common.py) 与评测器 [`scripts/bench/run_trace_bench.py`](../scripts/bench/run_trace_bench.py)；
-   - 重构 ns-3 C++ 仿真引擎 [`line-model.h`](../ns3/ns3-overlay/scratch/tcp-trace-bench/line-model.h)、[`line-model.cc`](../ns3/ns3-overlay/scratch/tcp-trace-bench/line-model.cc)、[`link-gates.h`](../ns3/ns3-overlay/scratch/tcp-trace-bench/link-gates.h)、[`tcp-trace-bench.cc`](../ns3/ns3-overlay/scratch/tcp-trace-bench/tcp-trace-bench.cc)，实现同毫秒多行槽位队列、`delay = -1` 精确丢包、空值延续以及动态 `queue` 收缩截断；
-   - 将仓库现有 `datasets/lines/` 数据集批量迁移至 `Lines v2` 纯数字格式并通过全部回归测试。
-2. **阶段二：开发 Rust 核心工作区（`tool/rust_core/`）与 Linux 鉴权服务端（`trace-server`）**
-   - 实现 HMAC-SHA256 密码鉴权控制协议、全双工脉冲饱和 UDP 测量引擎、凸包时钟校准与 `Lines v2` CSV 自动合成落盘器。
-3. **阶段三：开发 Flutter 跨平台客户端（`tool/flutter_app/`，支持 Android & Windows）**
-   - 实现 Server 地址与密码连接页、网卡选择器（Android 蜂窝/Wi-Fi/Type-C 有线 + Windows 有线/无线网卡）、实时 60fps 采集仪表盘及采集报告预览。
+| 命令 | 说明 |
+| :--- | :--- |
+| `make build` | 编译 Rust Release 版 `trace-server`、`trace-client` 与 `libtrace_core` 动态库 |
+| `make test` | 运行 Rust 核心单元测试（5 项）与 Python/ns-3 `wired` 回归测试（6 项） |
+| `make run-server` | 启动带密码鉴权的 `trace-server`（自动落盘到 `datasets/wireless/` 与 `datasets/wired/`） |
+| `make build-android-rust` | 交叉编译 Android `arm64-v8a` 版 `libtrace_core.so` 到 `jniLibs/` |
+| `make build-android-apk` | 构建 Android Release APK |
+| `make run-macos` | 编译 Rust 核心并直接启动 macOS 桌面版 Flutter GUI |

@@ -1,0 +1,84 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pslate}{RGB}{88,98,110}
+\definecolor{bglight}{RGB}{248,250,252}
+
+\tikzset{
+  >={Stealth[length=6pt,width=4pt]},
+  card/.style={draw=pnavy!75,fill=bglight,rounded corners=5pt,line width=0.9pt},
+  policercard/.style={draw=pamber!85!black,fill=pamber!6,dashed,rounded corners=5pt,line width=0.9pt},
+  speedtag/.style={draw=pteal!90!black,fill=pteal!16,rounded corners=2.5pt,line width=0.8pt,align=center,font=\scriptsize\bfseries,text=pteal!85!black,inner sep=3.5pt},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % ====== 顶部总标题 ======
+  \node[font=\normalsize\bfseries,text=pnavy] at (8.9, 4.22) {多跳级联示例：链路硬限速（跳 1）与慢速路由器满队（跳 2）两级丢包分解};
+
+  % ====== 1. 电脑（千兆网卡） ======
+  \draw[card] (0.0, 1.35) rectangle (2.9, 3.35);
+  \fill[pnavy!12,rounded corners=4pt] (0.04, 2.75) rectangle (2.86, 3.31);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (1.45, 3.03) {电脑（千兆网卡）};
+  \node[align=center,font=\scriptsize,text=pslate!90!black] at (1.45, 2.05) {线速 83 包/ms\\[3pt]突发发出 \textbf{\textcolor{pblue}{30 包}}};
+
+  % 箭头 1：电脑 -> 跳 1
+  \draw[->,line width=2.0pt,pblue!85!black] (2.9, 2.25) -- node[above,font=\scriptsize\bfseries,text=pblue!90!black] {\textbf{30 包}} (4.3, 2.25);
+
+  % ====== 2. 跳 1：链路硬限速（Policer） ======
+  \draw[policercard] (4.3, 1.15) rectangle (8.3, 3.55);
+  \fill[pamber!18,rounded corners=4pt] (4.34, 2.95) rectangle (8.26, 3.51);
+  \node[font=\footnotesize\bfseries,text=pamber!90!black] at (6.3, 3.23) {跳 1：链路硬限速（Policer）};
+  \node[align=center,font=\scriptsize,text=pslate!90!black] at (6.3, 2.05) {
+    \texttt{speed = 20 包/ms}\\[2pt]
+    \texttt{queue\_capability = 0}\\[4pt]
+    {\tiny\textcolor{pslate}{无缓冲，本 ms 仅直通前 20 包}}
+  };
+
+  % 跳 1 丢包箭头
+  \draw[->,thick,pcrimson,dashed] (6.3, 1.15) -- (6.3, 0.42);
+  \node[below,font=\scriptsize\bfseries,text=pcrimson] at (6.3, 0.38) {超 \texttt{speed} 直接丢弃 \textbf{10 包}};
+
+  % 箭头 2：跳 1 -> 跳 2
+  \draw[->,line width=2.0pt,pteal!85!black] (8.3, 2.25) -- node[above,font=\scriptsize\bfseries,text=pteal!90!black] {\textbf{20 包到达}} node[below,font=\tiny,text=pslate] {\texttt{delay = 2 ms}} (10.3, 2.25);
+
+  % ====== 3. 跳 2：下游路由器（处理较慢） ======
+  \draw[card] (10.3, 1.15) rectangle (16.3, 3.55);
+  \fill[pnavy!12,rounded corners=4pt] (10.34, 2.95) rectangle (16.26, 3.51);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (13.3, 3.23) {跳 2：下游路由器（处理较慢）};
+
+  % 队列上方标题
+  \node[font=\tiny\bfseries,text=pnavy] at (12.25, 2.66) {\texttt{queue = 20 包}（仅剩 10 空位）};
+
+  % 分段队列条 (10.65..13.85, 1.65..2.38)
+  \fill[pblue!26] (10.65, 1.65) rectangle (12.25, 2.38);
+  \fill[pamber!32] (12.25, 1.65) rectangle (13.85, 2.38);
+  \draw[pnavy!85!black,line width=0.8pt,rounded corners=2pt] (10.65, 1.65) rectangle (13.85, 2.38);
+  \draw[pnavy!60,dashed,line width=0.6pt] (12.25, 1.65) -- (12.25, 2.38);
+  \node[font=\tiny\bfseries,text=pblue!90!black] at (11.45, 2.015) {新收 10 包};
+  \node[font=\tiny\bfseries,text=pamber!90!black] at (13.05, 2.015) {原积压 10 老包};
+
+  % 跳 2 速率闸门
+  \node[speedtag,minimum width=1.35cm,minimum height=0.82cm] (hop2_spd) at (15.20, 2.015) {\texttt{speed}\\10 包/ms};
+  \draw[->,thick,pteal!85!black] (13.85, 2.015) -- (hop2_spd.west);
+
+  % 跳 2 队尾丢包箭头（从队列左端入口引出）
+  \draw[->,thick,pcrimson,dashed] (11.45, 1.15) -- (11.45, 0.42);
+  \node[below,font=\scriptsize\bfseries,text=pcrimson] at (11.45, 0.38) {满队尾丢 \textbf{10 包}（仅收 10 包）};
+
+  % 箭头 3：跳 2 出口
+  \draw[->,line width=2.0pt,pnavy!85!black] (16.3, 2.015) -- node[above,font=\scriptsize\bfseries,text=pnavy] {10 包/ms} node[below,font=\tiny,text=pslate] {\texttt{delay = 8 ms}} (17.9, 2.015);
+
+\end{tikzpicture}
+\end{document}

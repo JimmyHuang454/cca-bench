@@ -20,18 +20,22 @@ class AppPreferencesData {
   final String maxRateMbps;
   final String bindIp;
   final String presetTag;
+  /// 'wireless' (datasets/wireless/: Zero-interference RSSI/RSRP/RSRQ/SINR/AP mobility trace) |
+  /// 'wired' (datasets/wired/: Full-duplex simultaneous slot-level wired trace)
+  final String captureMode;
 
   const AppPreferencesData({
     this.themeMode = 'system',
     this.language = 'system',
     this.serverAddr = '127.0.0.1:9527',
     this.password = 'copa-trace-secret',
-    this.dataset = 'field_mobile',
-    this.scenario = '5g_sa_outdoor',
+    this.dataset = 'field_wifi',
+    this.scenario = 'room_walk',
     this.durationSec = '60',
     this.maxRateMbps = '100',
     this.bindIp = '',
-    this.presetTag = '5G_SA_outdoor',
+    this.presetTag = 'WiFi_room_walk',
+    this.captureMode = 'wireless',
   });
 
   AppPreferencesData copyWith({
@@ -45,6 +49,7 @@ class AppPreferencesData {
     String? maxRateMbps,
     String? bindIp,
     String? presetTag,
+    String? captureMode,
   }) {
     return AppPreferencesData(
       themeMode: themeMode ?? this.themeMode,
@@ -57,6 +62,7 @@ class AppPreferencesData {
       maxRateMbps: maxRateMbps ?? this.maxRateMbps,
       bindIp: bindIp ?? this.bindIp,
       presetTag: presetTag ?? this.presetTag,
+      captureMode: captureMode ?? this.captureMode,
     );
   }
 
@@ -71,20 +77,23 @@ class AppPreferencesData {
         'max_rate_mbps': maxRateMbps,
         'bind_ip': bindIp,
         'preset_tag': presetTag,
+        'capture_mode': captureMode,
       };
 
   factory AppPreferencesData.fromJson(Map<String, dynamic> m) {
+    final rawMode = (m['capture_mode'] as String?) ?? 'wireless';
     return AppPreferencesData(
       themeMode: (m['theme_mode'] as String?) ?? 'system',
       language: (m['language'] as String?) ?? 'system',
       serverAddr: (m['server_addr'] as String?) ?? '127.0.0.1:9527',
       password: (m['password'] as String?) ?? 'copa-trace-secret',
-      dataset: (m['dataset'] as String?) ?? 'field_mobile',
-      scenario: (m['scenario'] as String?) ?? '5g_sa_outdoor',
+      dataset: (m['dataset'] as String?) ?? 'field_wifi',
+      scenario: (m['scenario'] as String?) ?? 'room_walk',
       durationSec: (m['duration_sec'] as String?) ?? '60',
       maxRateMbps: (m['max_rate_mbps'] as String?) ?? '100',
       bindIp: (m['bind_ip'] as String?) ?? '',
-      presetTag: (m['preset_tag'] as String?) ?? '5G_SA_outdoor',
+      presetTag: (m['preset_tag'] as String?) ?? 'WiFi_room_walk',
+      captureMode: rawMode == 'wired' ? 'wired' : 'wireless',
     );
   }
 }

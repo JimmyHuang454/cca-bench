@@ -368,6 +368,213 @@ static void test_v3_hybrid_j_jump_anti_starvation(void)
            (unsigned long long)st.jitter_us, st.delta_q20 / 1048576.0);
 }
 
+static void test_probe_empty_delack_subtraction(void)
+{
+    struct copa_v3_state st;
+    struct copa_v3_cfg cfg = {
+        .variant = COPA_V3_HYBRID,
+        .mode_switching = true,
+        .jitter_us = -1,
+        .theta_milli = 500,
+        .init_delta_q20 = COPA_V3_DELTA_INIT_Q20,
+    };
+    copa_v3_init(&st, cfg, NULL, 100000ULL, 20U);
+    st.slow_start = false;
+    st.base_rtt_us = 100000ULL;
+    st.standing_us = 100000ULL;
+    st.srtt_us = 100000ULL;
+    st.bw_ewma_bps = 200000ULL; /* 1.6 Mbps -> 0.7x = 140 KB/s -> ~10.3 ms pace gap */
+    st.last_mss = 1448U;
+
+    copa_v3_start_probe_empty(&st, 200000ULL, 1448U, false, false);
+    assert(st.phase == COPA_V3_PHASE_PROBE_EMPTY);
+
+    u64 t_us = 200000ULL;
+    for (int i = 0; i < 40; i++) {
+        t_us += 20000ULL;
+        /* Empty pipe with Delayed-ACK 10 ms inter-packet gap on top of 100 ms R0 */
+        copa_v3_on_ack(&st, t_us, 110000ULL, 105000ULL, 2U, 1448U, 140000ULL, false, false);
+        if (st.phase == COPA_V3_PHASE_CRUISE)
+            break;
+    }
+    assert(st.phase == COPA_V3_PHASE_CRUISE);
+    assert(st.has_jitter);
+    assert(st.jitter_us <= 500ULL);
+    printf("PASS test_probe_empty_delack_subtraction (j=%llu us)\n",
+           (unsigned long long)st.jitter_us);
+}
+
+static void test_hybrid_mu_hat_upward_refresh(void)
+{
+    struct copa_v3_state st;
+    struct copa_v3_cfg cfg = {
+        .variant = COPA_V3_HYBRID,
+        .mode_switching = true,
+        .jitter_us = 0,
+        .theta_milli = 500,
+        .init_delta_q20 = COPA_V3_DELTA_INIT_Q20,
+    };
+    copa_v3_init(&st, cfg, NULL, 100000ULL, 100U);
+    st.slow_start = false;
+    st.first_empty_done = true;
+    st.base_rtt_us = 50000ULL;
+    st.mu_ring[0] = 200000ULL;
+    st.mu_cnt = 1U;
+    st.mu_head = 1U;
+    st.mu_hat_bps = 200000ULL; /* stale 1.6 Mbps cold-start estimate */
+
+    u64 t_us = 100000ULL;
+    for (int i = 0; i < 60; i++) {
+        t_us += 5000ULL;
+        copa_v3_on_ack(&st, t_us, 50500ULL, 50500ULL, 2U, 1448U, 9000000ULL, false, false);
+    }
+    assert(st.mu_hat_bps >= 8000000ULL);
+    printf("PASS test_hybrid_mu_hat_upward_refresh (mu_hat=%llu B/s)\n",
+           (unsigned long long)st.mu_hat_bps);
+}
+
+static void test_slow_start_single_spike_debounce(void)
+{
+    struct copa_v3_state st;
+    struct copa_v3_cfg cfg = {
+        .variant = COPA_V3_HYBRID,
+        .mode_switching = true,
+        .jitter_us = -1,
+        .theta_milli = 500,
+        .init_delta_q20 = COPA_V3_DELTA_INIT_Q20,
+    };
+    copa_v3_init(&st, cfg, NULL, 100000ULL, 10U);
+    copa_v3_on_ack(&st, 100000ULL, 102000ULL, 102000ULL, 1U, 1448U, 1000000ULL, false, false);
+    assert(st.slow_start);
+
+    /* Single huge 102 ms spike right as standing window expires (> srtt/2) must NOT exit slow_start */
+    copa_v3_on_ack(&st, 160000ULL, 204000ULL, 102000ULL, 1U, 1448U, 1000000ULL, false, false);
+    assert(st.slow_start);
+
+    /* Normal RTT clears the spike state */
+    copa_v3_on_ack(&st, 165000ULL, 102000ULL, 102000ULL, 1U, 1448U, 1000000ULL, false, false);
+    assert(st.slow_start);
+
+    /* Sustained congestion >= 2 ACKs spanning >= 25 ms exits slow_start */
+    copa_v3_on_ack(&st, 230000ULL, 204000ULL, 102000ULL, 1U, 1448U, 1000000ULL, false, false);
+    assert(st.slow_start);
+    copa_v3_on_ack(&st, 256000ULL, 204000ULL, 102000ULL, 1U, 1448U, 1000000ULL, false, false);
+    assert(!st.slow_start);
+    printf("PASS test_slow_start_single_spike_debounce\n");
+}
+
+static void test_handover_probe_backoff_and_long_srtt(void)
+{
+    /* (a) Failed handover probe increments streak and enforces 8s backoff */
+    {
+        struct copa_v3_state st;
+        struct copa_v3_cfg cfg = {
+            .variant = COPA_V3_HYBRID,
+            .mode_switching = true,
+            .jitter_us = -1,
+            .theta_milli = 500,
+            .init_delta_q20 = COPA_V3_DELTA_INIT_Q20,
+        };
+        copa_v3_init(&st, cfg, NULL, 100000ULL, 20U);
+        st.slow_start = false;
+        st.first_empty_done = true;
+        st.base_rtt_us = 20000ULL;
+        st.srtt_us = 20000ULL;
+        st.standing_us = 20000ULL;
+        st.bw_ewma_bps = 1000000ULL;
+        copa_v3_mm_reset(&st.win_rtt_min, 100000ULL, 20000ULL);
+        copa_v3_mm_reset(&st.recent_rtt_min, 800000ULL, 45000ULL);
+
+        /* Trigger handover PROBE_EMPTY via floor_shifted, then keep RTT oscillating 45/85 ms
+         * so floor_shifted stays true and flat_rose fails (!base_rose) */
+        u64 t_us = 800000ULL;
+        bool first_probe = false;
+        for (int i = 0; i < 40; i++) {
+            t_us += 25000ULL;
+            u64 rtt = (i % 2 == 0) ? 45000ULL : 85000ULL;
+            copa_v3_on_ack(&st, t_us, rtt, 25000ULL, 2U, 1448U, 1000000ULL, false, false);
+            if (st.phase == COPA_V3_PHASE_PROBE_EMPTY)
+                first_probe = true;
+            else if (first_probe && st.phase == COPA_V3_PHASE_CRUISE)
+                break;
+        }
+        assert(first_probe);
+        assert(st.phase == COPA_V3_PHASE_CRUISE);
+        assert(st.handover_fail_streak == 1U);
+
+        /* Until +8s backoff elapses, floor_shifted must NOT re-trigger PROBE_EMPTY */
+        bool retriggered = false;
+        for (int i = 0; i < 160; i++) {
+            t_us += 25000ULL; /* advances +4.0s (total < 8s since first probe) */
+            u64 rtt = (i % 2 == 0) ? 45000ULL : 85000ULL;
+            copa_v3_on_ack(&st, t_us, rtt, 25000ULL, 2U, 1448U, 1000000ULL, false, false);
+            if (st.phase == COPA_V3_PHASE_PROBE_EMPTY)
+                retriggered = true;
+        }
+        assert(!retriggered);
+    }
+
+    /* (b) Long-SRTT (450 ms) link: expired win_rtt_min + handover probe lifts base_rtt_us */
+    {
+        struct copa_v3_state st;
+        struct copa_v3_cfg cfg = {
+            .variant = COPA_V3_HYBRID,
+            .mode_switching = true,
+            .jitter_us = -1,
+            .theta_milli = 500,
+            .init_delta_q20 = COPA_V3_DELTA_INIT_Q20,
+        };
+        copa_v3_init(&st, cfg, NULL, 100000ULL, 10U);
+        st.slow_start = false;
+        st.first_empty_done = true;
+        st.base_rtt_us = 242000ULL;
+        copa_v3_mm_reset(&st.win_rtt_min, 100000ULL, 242000ULL);
+        copa_v3_mm_reset(&st.recent_rtt_min, 100000ULL, 242000ULL);
+
+        u64 t_us = 100000ULL;
+        for (int i = 0; i < 260; i++) {
+            t_us += 50000ULL; /* 13 seconds at ~450 ms RTT */
+            copa_v3_on_ack(&st, t_us, 450000ULL, 450000ULL, 1U, 1448U, 40000ULL, false, false);
+        }
+        assert(st.base_rtt_us >= 400000ULL);
+    }
+    printf("PASS test_handover_probe_backoff_and_long_srtt\n");
+}
+
+static void test_probe_empty_caps_overshoot_restore(void)
+{
+    struct copa_v3_state st;
+    struct copa_v3_cfg cfg = {
+        .variant = COPA_V3_HYBRID,
+        .mode_switching = true,
+        .jitter_us = -1,
+        .theta_milli = 500,
+        .init_delta_q20 = COPA_V3_DELTA_INIT_Q20,
+    };
+    copa_v3_init(&st, cfg, NULL, 100000ULL, 1595U);
+    st.slow_start = false;
+    st.base_rtt_us = 102000ULL;
+    st.standing_us = 102000ULL;
+    st.srtt_us = 102000ULL;
+    st.bw_ewma_bps = 9715000ULL; /* ~77.72 Mbps -> BDP ~ 684 pkts at 1448 B */
+    st.last_mss = 1448U;
+
+    copa_v3_start_probe_empty(&st, 200000ULL, 1448U, false, false);
+    u64 t_us = 200000ULL;
+    for (int i = 0; i < 40; i++) {
+        t_us += 25000ULL;
+        copa_v3_on_ack(&st, t_us, 102000ULL, 102000ULL, 2U, 1448U, 6800000ULL, false, false);
+        if (st.phase == COPA_V3_PHASE_CRUISE)
+            break;
+    }
+    assert(st.phase == COPA_V3_PHASE_CRUISE);
+    {
+        u32 cwnd_pkts = (u32)(st.cwnd_q10 >> 10);
+        assert(cwnd_pkts >= 650U && cwnd_pkts <= 800U);
+        printf("PASS test_probe_empty_caps_overshoot_restore (cwnd=%u)\n", cwnd_pkts);
+    }
+}
+
 int main(void)
 {
     test_loss_insensitivity();
@@ -378,6 +585,11 @@ int main(void)
     test_base_rtt_handover_jump();
     test_v3_hybrid_idle_wakeup_safety_gate();
     test_v3_hybrid_j_jump_anti_starvation();
+    test_probe_empty_delack_subtraction();
+    test_hybrid_mu_hat_upward_refresh();
+    test_slow_start_single_spike_debounce();
+    test_handover_probe_backoff_and_long_srtt();
+    test_probe_empty_caps_overshoot_restore();
     printf("ALL v3 tests PASSED!\n");
     return 0;
 }

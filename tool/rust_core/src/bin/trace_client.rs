@@ -19,11 +19,18 @@ fn main() {
     let mut max_rate_mbps = 48u32;
     let mut bind_ip: Option<String> = None;
     let mut initial_note: Option<String> = Some("cli_capture".to_string());
+    let mut wireless_mode = false;
 
     let args: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--wireless" => {
+                wireless_mode = true;
+            }
+            "--wired" => {
+                wireless_mode = false;
+            }
             "--server" | "-s" => {
                 i += 1;
                 if i < args.len() {
@@ -95,6 +102,7 @@ fn main() {
         max_rate_mbps,
         bind_ip,
         initial_note,
+        wireless_mode,
     };
     let handle = Arc::new(ClientSessionHandle {
         stop_flag: Arc::new(AtomicBool::new(false)),
@@ -103,9 +111,10 @@ fn main() {
         start_instant: Instant::now(),
     });
 
+    let target_cat = if wireless_mode { "wireless" } else { "wired" };
     println!(
-        "[trace-client] Connecting to {} -> target datasets/lines_v2/{}/{}.csv ({} ms)...",
-        server_addr, dataset, scenario, duration_ms
+        "[trace-client] Connecting to {} -> target datasets/{}/{}/{}.csv ({} ms)...",
+        server_addr, target_cat, dataset, scenario, duration_ms
     );
     match run_capture_client(cfg, handle) {
         Ok(res) => {

@@ -1,0 +1,11 @@
+{
+  "group": "cellular-hd",
+  "description": "Half-duplex 4G/5G TDD/FDD (*.hd.csv) PRB contention, Soft-Hold & Hard-Flush handover traces",
+  "scenarios": [
+    {
+      "name": "5g_tdd_commute",
+      "trace": "5g_tdd_commute.hd.csv",
+      "description": "5G NR TDD subway commute: PF PRB contention -> X2 soft Hold -> LTE FDD fallback Flush"
+    }
+  ]
+}

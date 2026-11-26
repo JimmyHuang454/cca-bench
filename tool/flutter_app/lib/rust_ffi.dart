@@ -38,6 +38,23 @@ typedef _PollJsonDart = ffi.Pointer<ffi.Char> Function();
 typedef _FreeStringNative = ffi.Void Function(ffi.Pointer<ffi.Char> ptr);
 typedef _FreeStringDart = void Function(ffi.Pointer<ffi.Char> ptr);
 
+typedef _UploadCsvNative = ffi.Pointer<ffi.Char> Function(
+  ffi.Pointer<ffi.Char> serverAddr,
+  ffi.Pointer<ffi.Char> password,
+  ffi.Pointer<ffi.Char> category,
+  ffi.Pointer<ffi.Char> dataset,
+  ffi.Pointer<ffi.Char> scenario,
+  ffi.Pointer<ffi.Char> csvText,
+);
+typedef _UploadCsvDart = ffi.Pointer<ffi.Char> Function(
+  ffi.Pointer<ffi.Char> serverAddr,
+  ffi.Pointer<ffi.Char> password,
+  ffi.Pointer<ffi.Char> category,
+  ffi.Pointer<ffi.Char> dataset,
+  ffi.Pointer<ffi.Char> scenario,
+  ffi.Pointer<ffi.Char> csvText,
+);
+
 // Minimal pure-Dart UTF-8 CString allocator using DynamicLibrary.process() / stdlib malloc/free
 typedef _MallocNative = ffi.Pointer<ffi.Void> Function(ffi.IntPtr size);
 typedef _MallocDart = ffi.Pointer<ffi.Void> Function(int size);
@@ -101,6 +118,7 @@ class TraceRustBridge {
   late final _PushNoteDart _pushNote;
   late final _StopDart _stop;
   late final _PollJsonDart _pollJson;
+  late final _UploadCsvDart? _uploadCsv;
   late final _FreeStringDart _freeRustString;
   late final _MallocDart _malloc;
   late final _FreeDart _free;
@@ -117,6 +135,10 @@ class TraceRustBridge {
     _stop = _lib.lookupFunction<_StopNative, _StopDart>('trace_client_stop');
     _pollJson =
         _lib.lookupFunction<_PollJsonNative, _PollJsonDart>('trace_client_poll_json');
+    _uploadCsv = _hasSymbol(_lib, 'trace_client_upload_csv')
+        ? _lib.lookupFunction<_UploadCsvNative, _UploadCsvDart>(
+            'trace_client_upload_csv')
+        : null;
     _freeRustString = _lib
         .lookupFunction<_FreeStringNative, _FreeStringDart>('trace_string_free');
     _malloc = _stdlib.lookupFunction<_MallocNative, _MallocDart>('malloc');
@@ -277,6 +299,46 @@ class TraceRustBridge {
       return const LiveTelemetryModel();
     } finally {
       _freeRustString(ptr);
+    }
+  }
+
+  /// Upload a reviewed CSV string to the Trace Server manually.
+  /// Returns `OK <saved_path>` or `ERR <message>`.
+  String uploadCsv({
+    required String serverAddr,
+    required String password,
+    required String category,
+    required String dataset,
+    required String scenario,
+    required String csvText,
+  }) {
+    final fn = _uploadCsv;
+    if (fn == null) {
+      return 'ERR native library missing trace_client_upload_csv (please rebuild app)';
+    }
+    final cServer = _toCString(serverAddr);
+    final cPass = _toCString(password);
+    final cCat = _toCString(category);
+    final cDataset = _toCString(dataset);
+    final cScenario = _toCString(scenario);
+    final cCsv = _toCString(csvText);
+    ffi.Pointer<ffi.Char> resPtr = ffi.nullptr;
+    try {
+      resPtr = fn(cServer, cPass, cCat, cDataset, cScenario, cCsv);
+      if (resPtr == ffi.nullptr) {
+        return 'ERR empty response from native upload';
+      }
+      return _fromCString(resPtr);
+    } finally {
+      if (resPtr != ffi.nullptr) {
+        _freeRustString(resPtr);
+      }
+      _freeCString(cServer);
+      _freeCString(cPass);
+      _freeCString(cCat);
+      _freeCString(cDataset);
+      _freeCString(cScenario);
+      _freeCString(cCsv);
     }
   }
 }

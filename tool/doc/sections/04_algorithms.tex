@@ -1,0 +1,236 @@
+\section{高精度探测引擎与轨迹合成算法}\label{sec:algo}
+
+本节详细阐述 \sys{} 的通信协议、双模态探测时序设计，以及有线逐槽位合成与无线移动轨迹合成的完整数学模型与算法实现。
+
+\subsection{安全控制面与紧凑二进制测量协议}\label{subsec:proto}
+
+为确保跨平台部署与离线/沙箱编译能力，\sys{} 的网络协议栈与密码学原语完全零外部依赖实现。一次采集会话分为 TCP 控制面与 UDP 数据面两阶段：
+
+\begin{enumerate}
+  \item \textbf{挑战-响应鉴权（TCP 控制面）}：客户端建立 TCP 连接后，服务端生成包含纳秒时间戳与会话序号的随机挑战串 $N_s$，客户端使用预共享密钥 $K$ 计算基于 FIPS 180-4 SHA-256~\cite{fips180_4} 与 RFC 2104~\cite{rfc2104} 的消息认证码：
+  \begin{equation}\label{eq:hmac}
+    \tau = \mathrm{SHA256}\Bigl((K' \oplus \mathrm{opad}) \,\Big\|\, \mathrm{SHA256}\bigl((K' \oplus \mathrm{ipad}) \,\|\, N_s\bigr)\Bigr),
+  \end{equation}
+  其中 $K'$ 为 64 字节填充密钥，$\mathrm{opad} = \texttt{0x5c}^{64}$，$\mathrm{ipad} = \texttt{0x36}^{64}$。服务端校验 $\tau$ 通过后，按需创建会话独立 UDP 套接字并返回会话标识 $\mathrm{sid}$ 与端口号；会话结束后，客户端通过同一长度前缀帧通道上传下行原始包记录与物理上下文事件列表，由服务端即时合成并落盘（或返回完整预览供人工复核后再上传）。
+  \item \textbf{32 字节定长 UDP 探测头与 33 字节原始记录}：每个 UDP 探测报文携带 32 字节大端定长头部（魔数 \texttt{0x4C56}、报文类型 \texttt{pkt\_type}、标志位、会话 ID、单调序列号 \texttt{seq}、周期号 \texttt{cycle\_id}、载荷长度、发送端微秒时间戳 $t^{\mathrm{tx}}$ 以及最近收到对端报文的回显时间戳 $t^{\mathrm{echo}}$）。接收端在报文到达瞬间记录本地单调微秒时间戳 $t^{\mathrm{rx}}$，并即时计算无时钟偏移的回显往返时延：
+  \begin{equation}\label{eq:rtt_echo}
+    \mathrm{RTT}^{\mathrm{echo}}_i = \begin{cases}
+      t^{\mathrm{rx}}_i - t^{\mathrm{echo}}_i, & \text{若 } t^{\mathrm{echo}}_i > 0 \text{ 且 } t^{\mathrm{rx}}_i > t^{\mathrm{echo}}_i, \\
+      0, & \text{否则}.
+    \end{cases}
+  \end{equation}
+\end{enumerate}
+
+\subsection{双模态脉冲探测时序与流量开销分析}\label{subsec:probing}
+
+针对有线全双工与无线半双工的截然不同物理约束，\sys{} 在固定周期 $T_c = 2000$\,ms 内设计了两种正交的探测波形（图~\ref{fig:probing_timeline}）：
+
+\begin{figure}[!t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[scale=1.0]
+  % Panel (a): Wired Mode
+  \node[anchor=west,font=\scriptsize\bfseries,text=pblue] at (0,2.55) {(a) 全双工有线模式（\texttt{--wired}，2000\,ms 脉冲周期）};
+  \draw[->,thick,black!70] (0,1.5) -- (8.1,1.5) node[right,font=\tiny] {$t$ (ms)};
+  \draw[fill=pblue!20,draw=pblue!85!black,thick] (0.2,1.5) rectangle (6.7,2.2);
+  \node[font=\scriptsize,align=center,text=pblue!90!black] at (3.45,1.85) {闭环自适应饱和阶段（1850\,ms）\\{\tiny 1472\,B MTU 包 $\cdot$ 目标速率 $R_{\mathrm{target}}(t)$}};
+  \draw[fill=pamber!25,draw=pamber!85!black,thick] (6.7,1.5) rectangle (7.7,2.0);
+  \node[font=\tiny,align=center,text=pamber!85!black] at (7.2,1.75) {微排空\\150\,ms};
+  \draw[dotted,thick,black!50] (6.7,1.4) -- (6.7,2.3);
+  \node[font=\tiny] at (0.2,1.33) {0};
+  \node[font=\tiny] at (6.7,1.33) {1850};
+  \node[font=\tiny] at (7.7,1.33) {2000};
+  \node[font=\tiny,text=pamber!85!black] at (7.2,2.22) {64\,B / 2\,ms};
+
+  % Panel (b): Wireless Mode
+  \node[anchor=west,font=\scriptsize\bfseries,text=pteal] at (0,0.95) {(b) 无线零干扰模式（\texttt{--wireless}，2000\,ms 错峰轻探测）};
+  \draw[->,thick,black!70] (0,0.0) -- (8.1,0.0) node[right,font=\tiny] {$t$ (ms)};
+  % Heartbeat ticks
+  \foreach \x in {0.2,0.5,0.8,1.1,1.4,1.7,2.0,2.3,2.6,2.9,3.2,3.5,3.8,4.1,4.4,4.7,5.0,5.3,5.6,5.9,6.2,6.5,6.8,7.1,7.4,7.7} {
+    \draw[pteal!75!black,thin] (\x,0.0) -- (\x,0.25);
+  }
+  % Downlink Micro-Chirp [40, 65) ms
+  \draw[fill=pblue!32,draw=pblue!85!black,thick] (0.35,0.0) rectangle (0.75,0.62);
+  \node[font=\tiny,text=pblue!85!black,align=left] at (1.85,0.55) {下行 Micro-Chirp\\{[40, 65)\,ms, 1.5\,ms/包}};
+  \draw[->,thin,pblue!80!black] (1.05,0.52) -- (0.77,0.45);
+  % Uplink Micro-Chirp [1040, 1065) ms
+  \draw[fill=pplum!32,draw=pplum!85!black,thick] (4.1,0.0) rectangle (4.5,0.62);
+  \node[font=\tiny,text=pplum!85!black,align=left] at (5.65,0.55) {上行 Micro-Chirp\\{[1040, 1065)\,ms, 1.5\,ms/包}};
+  \draw[->,thin,pplum!80!black] (4.85,0.52) -- (4.52,0.45);
+  \node[font=\tiny,text=pteal!85!black] at (3.95,-0.22) {全周期 64\,B 轻量心跳（20\,ms 间隔，测空口微抖动与随机丢包）};
+  \node[font=\tiny] at (0.2,-0.17) {0};
+  \node[font=\tiny] at (4.1,-0.17) {1040};
+  \node[font=\tiny] at (7.7,-0.17) {2000};
+\end{tikzpicture}%
+}
+\caption{\sys{} 双模态 2000\,ms 探测周期时序图。(a) 有线模式交替执行 1850\,ms 饱和探测与 150\,ms 微排空以标定无排队基准时延；(b) 无线模式以 20\,ms 心跳与上下行错峰 1000\,ms 的 25\,ms Micro-Chirp 实现零自干扰空口探测。}
+\label{fig:probing_timeline}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{全双工有线模式（\texttt{--wired}）}：每个 2000\,ms 周期包含 1850\,ms 闭环自适应饱和阶段与 150\,ms 微排空阶段（phase $\in [1850, 2000)$\,ms）。在饱和阶段，发包线程发送 1472\,B UDP 载荷（含 IPv4+UDP 头共 1500\,B MTU），每 100\,ms 根据对端观测吞吐率 $R_{\mathrm{obs}}$ 动态调整目标速率 $R_{\mathrm{target}} \le R_{\max}$，对应发包间隔：
+  \begin{equation}\label{eq:pacing_gap}
+    \Delta t_{\mathrm{gap}} = \mathrm{clip}\!\left(\frac{1500 \times 8 \times 10^9}{R_{\mathrm{target}} \cdot 10^6},\; 500\,\mathrm{ns},\; 10^7\,\mathrm{ns}\right).
+  \end{equation}
+  在微排空阶段，发包立即降为每 2\,ms 发送一个 64\,B 小包（仅占 0.256\,Mbps），促使瓶颈路由器队列迅速排空，从而为下包络时钟校准与基础传播时延提供高质量的无排队锚点。
+  \item \textbf{无线零干扰模式（\texttt{--wireless}）}：常规时段仅每 20\,ms 发送一个 64\,B 轻量心跳包（含协议头 92\,B，速率约 36.8\,kbps）以捕捉空口争用微抖动与随机丢包；同时在每个 2000\,ms 周期内错峰插入一个仅 25\,ms 的微啁啾（Micro-Chirp）窗口——下行位于 $[40, 65)$\,ms，上行位于 $[1040, 1065)$\,ms，间隔 1.5\,ms 发送 1472\,B 探测包（每周期单向约 17 包）以轻微激励当前 AP 队列响应而不诱发半双工自碰撞。其单向平均主动探测速率为：
+  \begin{equation}\label{eq:wireless_overhead}
+    \bar{R}_{\mathrm{wireless}} = \frac{(17 \times 1500 + 99 \times 92) \times 8}{2.0\,\mathrm{s}} \approx 138.4\,\mathrm{kbps},
+  \end{equation}
+  相较 100\,Mbps 传统饱和探测降低约 \textbf{99.86\%}，彻底避免干扰同信道其他终端与被测手机的无线电状态。
+\end{itemize}
+
+\subsection{全双工有线逐槽位轨迹合成算法}\label{subsec:wired_synth}
+
+对上行（服务端接收）与下行（客户端接收）原始到达记录集合 $\mathcal{R} = \{(s_i, \mathrm{type}_i, c_i, t_i^{\mathrm{tx}}, t_i^{\mathrm{rx}}, \mathrm{RTT}^{\mathrm{echo}}_i)\}_{i=1}^{M}$，按 $(t_i^{\mathrm{rx}}, s_i)$ 升序排列后，\sys{} 通过五个级联步骤完成有线逐槽位合成（完整流程见算法~\ref{alg:wired_synth}）：
+
+\subsubsection{步骤 1：下包络线性时钟漂移消除}
+首先从所有有效回显 RTT 中估计基准单向传播时延：
+\begin{equation}\label{eq:base_owd}
+  d_{\mathrm{base}} = \mathrm{clip}\!\left(\frac{1}{2}\min_{i \in \mathcal{V}} \mathrm{RTT}^{\mathrm{echo}}_i,\; 0.5\,\mathrm{ms},\; 500\,\mathrm{ms}\right),
+\end{equation}
+其中有效回显集合 $\mathcal{V} = \{i \mid 100\,\mu\mathrm{s} < \mathrm{RTT}^{\mathrm{echo}}_i < 2\,\mathrm{s}\}$。令归一化发送时刻 $x_i = (t_i^{\mathrm{tx}} - t_0^{\mathrm{tx}})/10^6$（单位：秒），原始单向时延差 $y_i = (t_i^{\mathrm{rx}} - t_i^{\mathrm{tx}})/10^3$（单位：毫秒）。将时间轴按 1\,s 分桶，提取每桶最小观测值作为下包络锚点集 $\mathcal{A} = \{(x_b, y_b)\}_{b=0}^{B-1}$，其中 $(x_b, y_b) = \arg\min_{\lfloor x_i \rfloor = b} y_i$。由于每 2000\,ms 周期包含 150\,ms 微排空窗口，锚点集中绝大多数点均处于 $d_{\mathrm{q}} \approx 0$ 的零排队状态。由此估计线性时钟漂移斜率 $\hat{\beta}$ 与下包络截距 $\hat{\alpha}$：
+\begin{equation}\label{eq:clock_skew}
+  \hat{\beta} = \mathrm{clip}\!\left(\frac{y_{B-1} - y_0}{x_{B-1} - x_0},\; -5.0,\, 5.0\right), \quad
+  \hat{\alpha} = \min_{(x,y)\in\mathcal{A}} \bigl(y - \hat{\beta} x\bigr),
+\end{equation}
+进而得到校准后的单向传输时延序列：
+\begin{equation}\label{eq:calibrated_owd}
+  \tilde{d}_i = d_{\mathrm{base}} + \max\!\bigl(0,\; y_i - (\hat{\beta} x_i + \hat{\alpha})\bigr).
+\end{equation}
+
+\begin{proposition}[线性漂移消除的无偏性与非负保界性]\label{prop:clock}
+若首尾分桶锚点均落于无排队微排空窗口（即 $d_{\mathrm{q}}(x_0)=d_{\mathrm{q}}(x_{B-1})=0$ 且 $d_{\mathrm{stall}}=0$），且实际晶振漂移满足 $|\beta| \le 5\,\mathrm{ms/s}$，则式~\eqref{eq:clock_skew} 给出的斜率估计满足 $\hat{\beta} = \beta$，且式~\eqref{eq:calibrated_owd} 严格消除了时钟偏移 $\alpha$ 与线性漂移 $\beta x_i$，同时保证对任意样本 $\tilde{d}_i \ge d_{\mathrm{base}} > 0$。
+\end{proposition}
+
+\subsubsection{步骤 2：周期动态缓冲区容量反演}
+对每个 2000\,ms 脉冲周期 $c$，统计周期内最小/最大校准时延 $d_c^{\min}, d_c^{\max}$、饱和包总数 $N_c^{\mathrm{sat}}$ 以及活跃时间跨度 $\Delta T_c$（ms），计算该周期平均交付包速率 $\bar{\lambda}_c = \max(N_c^{\mathrm{sat}}/\Delta T_c,\, 0.2)$\,pkts/ms 与峰值驻留排队时延 $\Delta d_c = \max(0,\, d_c^{\max} - d_c^{\min})$。依据 Little 定律，周期 $c$ 的瓶颈缓冲区容量（以 1500\,B 数据包计）反演为：
+\begin{equation}\label{eq:queue_inv}
+  \widehat{Q}_c = \begin{cases}
+    \mathrm{clip}\!\bigl(\mathrm{round}(\Delta d_c \cdot \bar{\lambda}_c),\; 32,\; 4000\bigr), & \Delta d_c > 2.0\,\mathrm{ms}, \\
+    \mathrm{clip}\!\bigl(\mathrm{round}(40.0 \cdot \bar{\lambda}_c),\; 64,\; 2000\bigr), & \text{否则}.
+  \end{cases}
+\end{equation}
+当相邻周期的估计队列容量满足相对变化 $|\widehat{Q}_c - \widehat{Q}_{\mathrm{last}}| / \widehat{Q}_{\mathrm{last}} \ge 0.15$ 时，在周期边界 $t = c T_c$ 输出新的 \texttt{queue} 列值，从而紧凑刻画路由器或基站切换引发的缓冲区突变。
+
+\subsubsection{步骤 3：滑窗驻留排队剥离与同毫秒多批次量化}
+为彻底避免第~\ref{subsec:wired_confounding} 节所述的「双重排队陷阱」，对每个到达时刻为 $t_i$（ms）的数据包，利用长度为 $W = 25$\,ms 的历史滑窗估计当前瞬时驻留队列基准：
+\begin{align}
+  d_{\mathrm{stand}}(i) &= \min_{j:\, 0 \le t_i - t_j \le W} \tilde{d}_j, \label{eq:standing_strip} \\
+  d_{\mathrm{stall},i} &= \max\!\bigl(0,\; \tilde{d}_i - d_{\mathrm{stand}}(i)\bigr). \nonumber
+\end{align}
+由于常规缓冲膨胀在 25\,ms 内呈缓变趋势，而 L2 重传或微突发卡顿仅作用于局部少数报文，式~\eqref{eq:standing_strip} 剥离了自致驻留排队量 $d_{\mathrm{stand}}(i) - d_c^{\min}$，仅保留基础传播时延与单包级微卡顿，并按 0.5\,ms 精度量化：
+\begin{equation}\label{eq:eff_delay}
+  d_{\mathrm{eff},i} = \frac{1}{2}\,\mathrm{round}\!\Bigl(2\bigl(d_c^{\min} + d_{\mathrm{stall},i}\bigr)\Bigr).
+\end{equation}
+在同一毫秒 $t_i$ 内，连续具有相同 $d_{\mathrm{eff},i}$ 的报文合并为同一批次计数；若出现不同的 $d_{\mathrm{eff},i}$，则拆分为同毫秒的多条相邻批次行。
+
+\subsubsection{步骤 4：非拥塞丢包槽位与拥塞溢出分离}
+当检测到序列号间隔 $\Delta s_i = \min(s_i - s_{i-1} - 1, 8) \ge 1$ 时，计算当前队列占用高度 $q_i = \max(0,\, d_{\mathrm{stand}}(i) - d_c^{\min})$，并按如下判别准则区分非拥塞丢包与拥塞队尾溢出：
+\begin{equation}\label{eq:nc_loss_rule}
+\begin{aligned}
+  \mathbb{I}_{\mathrm{nc}}(i) &= \mathbb{I}\bigl[\mathrm{type}_i = \mathrm{DRAIN}\bigr] \\
+  &\quad \lor \mathbb{I}\!\left[q_i \le \max\!\bigl(0.45\,\Delta d_c,\; 3.0\,\mathrm{ms}\bigr)\right].
+\end{aligned}
+\end{equation}
+仅当 $\mathbb{I}_{\mathrm{nc}}(i) = 1$ 时（即队列占用低于周期峰值排队时延的 45\% 或处于微排空阶段），才于 $t_i$ 注入数量为 $\Delta s_i$、时延为 \texttt{-1} 的精确丢包槽位；否则判定为饱和探测触发的队列溢出丢包并予以过滤，交由仿真器按 $\widehat{Q}_c$ 动态生成。
+
+\subsubsection{步骤 5：显式静默插值与空值延续压缩}
+若活跃毫秒 $t_{\mathrm{act}}$ 之后存在非微排空静默间隔（$t_{\mathrm{next}} > t_{\mathrm{act}} + 1$ 且不在 $[1840, 2000)$\,ms 排空窗内），则在 $t_{\mathrm{act}} + 1$ 自动插入 \texttt{cap=0} 行以保真表达微突发或链路瞬断。最后遍历全部批次：在 $t > 0$ 时，若某正常批次（$d \ge 0$）满足 $d = d_{\mathrm{last}}$，则将其 \texttt{delay} 单元压缩为空串 \texttt{""}；遇到 \texttt{delay=-1} 丢包槽时保持 \texttt{-1} 且不更新 $d_{\mathrm{last}}$。
+
+\begin{algorithm}[!t]
+\caption{全双工有线逐槽位轨迹合成算法（单向核心）}\label{alg:wired_synth}
+\begin{algorithmic}[1]
+\Require 原始包到达记录 $\mathcal{R}$，总时长 $T_{\mathrm{end}}$
+\Ensure 逐毫秒多批次字典 $\mathcal{T}$、初始队列 $\widehat{Q}_0$ 与统计摘要
+\State 按 $(t_i^{\mathrm{rx}}, s_i)$ 对 $\mathcal{R}$ 排序；按式~\eqref{eq:base_owd}--\eqref{eq:calibrated_owd} 消除时钟漂移得 $\{\tilde{d}_i\}$
+\For{每个 $2000$\,ms 周期 $c$}
+  \State 统计 $d_c^{\min}, d_c^{\max}, \bar{\lambda}_c$，按式~\eqref{eq:queue_inv} 反演周期队列容量 $\widehat{Q}_c$
+\EndFor
+\State 初始化滑窗 $\mathcal{W} \leftarrow \emptyset$，$s_{\mathrm{prev}} \leftarrow \mathrm{None}$
+\For{每条记录 $r_i \in \mathcal{R}$}
+  \State 更新 $25$\,ms 滑窗 $\mathcal{W}$，按式~\eqref{eq:standing_strip}--\eqref{eq:eff_delay} 计算 $d_{\mathrm{stand}}(i)$ 与 $d_{\mathrm{eff},i}$
+  \If{$s_{\mathrm{prev}} \ne \mathrm{None}$ \textbf{且} $s_i > s_{\mathrm{prev}} + 1$}
+    \If{式~\eqref{eq:nc_loss_rule} 判定 $\mathbb{I}_{\mathrm{nc}}(i) = 1$}
+      \State 在 $\mathcal{T}[t_i]$ 追加丢包批次 $(\min(s_i - s_{\mathrm{prev}} - 1, 8),\; -1)$
+    \EndIf
+  \EndIf
+  \State $s_{\mathrm{prev}} \leftarrow s_i$
+  \If{$r_i.\mathrm{type} = \mathrm{SATURATION}$}
+    \State 将 $(1, d_{\mathrm{eff},i})$ 合并至 $\mathcal{T}[t_i]$ 末批次（同时延）或新增同毫秒批次
+  \EndIf
+\EndFor
+\State 在队列变化 $\ge 15\%$ 的周期边界附加 $\widehat{Q}_c$；对非排空静默段于 $t_{\mathrm{act}}+1$ 插零容量
+\State 执行空值延续压缩（保持 \texttt{-1} 槽位且不覆写 $d_{\mathrm{last}}$）
+\State \Return $\mathcal{T}, \widehat{Q}_0$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{无线移动轨迹合成与异构队列/漫游建模}\label{subsec:wireless_synth}
+
+在无线采集模式下，客户端以零额外流量定期采集操作系统无线电遥测样本 $\mathcal{S} = \{s_k\}$，并与轻量 20\,ms 心跳/Micro-Chirp 到达日志一起上传至服务端，由 \texttt{synthesize\_radio\_mobility\_v2} 合成 14 列无线移动轨迹（算法~\ref{alg:wireless_synth}）：
+
+\subsubsection{同信道 OBSS 干扰叠加与有效 SINR 建模}
+在 Android 端扫描缓存的邻区 Wi-Fi 列表（零额外发包），筛选与当前服务信道频谱重叠（$|f_j - f_c| < B_c/2 + B_j/2$）且电平位于 $[-96, -20]$\,dBm 的同信道邻区集合 $\mathcal{N}_{\mathrm{obss}}$。计及邻区非满载信标的保守占空比因子 $\gamma_{\mathrm{obss}} = 0.15$，叠加底噪（$-95$\,dBm）后的有效干扰噪声功率（mW）与有效 SINR（dB）为：
+\begin{align}
+  I_{\mathrm{eff}} &= 10^{-95/10} + \sum_{j \in \mathcal{N}_{\mathrm{obss}}} 0.15 \cdot 10^{\mathrm{RSSI}_j / 10}, \label{eq:obss_noise} \\
+  \mathrm{SINR}_{\mathrm{eff}} &= \mathrm{clip}\!\Bigl(\mathrm{round}\bigl(\mathrm{RSSI} - 10\log_{10} I_{\mathrm{eff}}\bigr),\; -5,\; 45\Bigr). \label{eq:eff_sinr}
+\end{align}
+
+\subsubsection{多源融合空口忙占率估计（\texttt{busy\_load}）}
+将 20\,ms 轻量心跳报文按 $W_{\mathrm{hb}} = 100$\,ms 窗口聚合，计算窗口内上下行平均峰-峰抖动：
+\begin{equation}\label{eq:hb_jitter}
+  J_w = \frac{1}{2}\Bigl[(d^{\uparrow,\max}_w - d^{\uparrow,\min}_w) + (d^{\downarrow,\max}_w - d^{\downarrow,\min}_w)\Bigr],
+\end{equation}
+并映射为抖动负载分量 $\rho_{\mathrm{jit}} = \mathrm{clip}(J_w / 25.0,\, 0,\, 0.85)$。结合 Android 11+ 解析得到的 IEEE 802.11e QBSS Load 信息元素（Element ID=11，信道利用率 $\rho_{\mathrm{qbss}} = \mathrm{util\_raw}/255 \in [0, 1]$）、OBSS 邻区数 $N_{\mathrm{obss}}$ 下界 $\rho_{\mathrm{obss}} = \min(0.025 \cdot \min(N_{\mathrm{obss}}, 12),\, 0.30)$，以及蜂窝 RSRQ 负载分量 $\rho_{\mathrm{rsrq}} = \mathrm{clip}((|\mathrm{RSRQ}| - 4)/16.0,\, 0,\, 0.85)$，多源融合空口忙占率定义为：
+\begin{equation}\label{eq:busy_load}
+\begin{aligned}
+  \rho_{\mathrm{raw}} &= \begin{cases}
+    \max(0.6\rho_{\mathrm{qbss}}\!+\!0.4\rho_{\mathrm{jit}},\, \rho_{\mathrm{obss}}), & \text{Wi-Fi (QBSS)}, \\
+    \max(\rho_{\mathrm{jit}},\, \rho_{\mathrm{obss}}), & \text{Wi-Fi (无 QBSS)}, \\
+    0.5\rho_{\mathrm{rsrq}} + 0.5\rho_{\mathrm{jit}}, & \text{LTE / NR},
+  \end{cases} \\
+  \rho_{\mathrm{bg}} &= \mathrm{clip}\bigl(\rho_{\mathrm{raw}},\; 0.02,\; 0.90\bigr).
+\end{aligned}
+\end{equation}
+
+\subsubsection{异构 AP/频段/基站独立队列估计}
+针对不同接入设备的硬件缓冲区差异，先依据制式与载波频段给出基础队列先验 $Q_{\mathrm{base}}(\mathrm{tech}, f_c)$：5/6\,GHz Wi-Fi 6 AP 为 600 包（上行 360 包），2.4\,GHz 穿墙扩展器为 160 包（上行 120 包），4G LTE eNodeB 为 900 包（上行 450 包），5G NR gNodeB 为 1200 包（上行 600 包）。再结合 Micro-Chirp 测得的排队响应缩放因子 $\kappa_{\mathrm{chirp}} = \mathrm{clip}(1 + 0.03\max(0, J_w - 3.0),\, 0.75,\, 1.8)$、基于 $\mathrm{ap\_id}$ 哈希的确定性设备硬件差异因子 $\gamma_{\mathrm{hw}} \in [0.90, 1.10]$ 以及物理速率对应的 BDP 下界 $Q_{\mathrm{bdp}}$，得到当前接入点的独立下行缓冲区上限：
+\begin{equation}\label{eq:ap_queue}
+\begin{aligned}
+  Q_{\mathrm{raw}} &= \max\bigl(\mathrm{round}(Q_{\mathrm{base}} \cdot \kappa_{\mathrm{chirp}} \cdot \gamma_{\mathrm{hw}}),\; Q_{\mathrm{bdp}}/2\bigr), \\
+  Q_{\mathrm{ap}} &= \mathrm{clip}\bigl(Q_{\mathrm{raw}},\; 96,\; 4000\bigr).
+\end{aligned}
+\end{equation}
+
+\subsubsection{三类漫游交接事件机与事件驱动稀疏输出}
+当相邻样本发生接入点变化（$\mathrm{ap\_id}_k \ne \mathrm{ap\_id}_{k-1}$ 或 $\mathrm{tech}_k \ne \mathrm{tech}_{k-1}$ 或 $f_{c,k} \ne f_{c,k-1}$）时，按物理切换机理自动分类：
+\begin{equation}\label{eq:roam_fsm}
+  e_{\mathrm{ho}} = \begin{cases}
+    \texttt{HARD\_HO\_FLUSH}, & \text{跨制式/跨 SSID}, \\
+    \texttt{ROAM\_HOLD\_35MS}, & \text{同 SSID 跨频段}, \\
+    \texttt{ROAM\_HOLD\_45MS}, & \text{同 SSID 同频段}, \\
+    \texttt{SOFT\_HO\_HOLD\_50MS}, & \text{LTE/NR 软切换}.
+  \end{cases}
+\end{equation}
+为保持轨迹紧凑，非首行样本仅在发生切换事件、$|\Delta \mathrm{RSSI}| \ge 2$\,dBm、$|\Delta \rho_{\mathrm{bg}}| \ge 0.08$ 或存在人工物理打标事件时触发输出，末行追加 \texttt{event=END} 哨兵行。
+
+\begin{algorithm}[!t]
+\caption{零干扰无线移动轨迹合成算法}\label{alg:wireless_synth}
+\begin{algorithmic}[1]
+\Require 轻量心跳上下行记录 $\mathcal{R}^{\uparrow}, \mathcal{R}^{\downarrow}$，无线遥测样本 $\mathcal{S}$，人工标签 $\mathcal{U}$
+\Ensure 14 列纯无线移动轨迹 CSV
+\State 校准 $\mathcal{R}^{\uparrow}, \mathcal{R}^{\downarrow}$ 单向时延，按 $100$\,ms 窗口聚合心跳抖动 $J_w$ 与随机丢包
+\State 按时间戳排序遥测样本 $\mathcal{S}$（桌面端无原生遥测时由 $J_w$ 合成等效样本）
+\For{每个遥测样本 $s_k \in \mathcal{S}$}
+  \State 按式~\eqref{eq:hb_jitter}--\eqref{eq:busy_load} 融合 QBSS/OBSS/RSRQ 与 $J_w$ 计算空口忙占率 $\rho_{\mathrm{bg}}$
+  \State 融合终端报告 PHY 速率与 RSSI/SINR 模型估算无竞争速率 $C_{\mathrm{phy}}^{\uparrow}, C_{\mathrm{phy}}^{\downarrow}$
+  \State 按式~\eqref{eq:ap_queue} 估计当前 AP/基站独立队列深度 $Q_{\mathrm{ap}}$
+  \State 按式~\eqref{eq:roam_fsm} 判定是否触发漫游/切换事件 $e_{\mathrm{ho}}$
+  \If{$k=0$ \textbf{或} 发生切换 \textbf{或} $|\Delta\mathrm{RSSI}|\ge 2$ \textbf{或} $|\Delta\rho_{\mathrm{bg}}|\ge 0.08$ \textbf{或} $t_k \in \mathcal{U}$}
+    \State 输出 14 列无线状态行并更新前驱状态
+  \EndIf
+\EndFor
+\State 追加 $t = T_{\mathrm{end}}$ 的 \texttt{END} 哨兵行
+\end{algorithmic}
+\end{algorithm}

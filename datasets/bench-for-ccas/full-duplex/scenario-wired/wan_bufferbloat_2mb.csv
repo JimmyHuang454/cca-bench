@@ -1,0 +1,6 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,3,15,1365,重度 Bufferbloat CPE: 36 Mbps / 15 ms(RTT=30ms) / 2 MB(1365包)超大队列
+0,D,10,15,680,下行: 120 Mbps / 15 ms / 1 MB(680包)
+5000,U,2,15,,晚高峰回落至 24 Mbps (满队排队可超 680 ms)
+8000,U,3,15,,恢复 36 Mbps
+12000,B,0,,,周期结束行

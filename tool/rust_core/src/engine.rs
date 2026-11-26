@@ -16,10 +16,11 @@
 
 use crate::proto::{
     hex_encode, hmac_sha256, read_frame, write_frame, ContextNote, RawPacketRecord, UdpProbeHeader,
-    MTU_UDP_PAYLOAD_BYTES, PKT_DRAIN_DELAY_PROBE, PKT_SATURATION_DATA, SMALL_PROBE_PAYLOAD_BYTES,
-    UDP_MAGIC,
+    FLAG_LIGHT_TRAIN, FLAG_TDD_CONCURRENT, FLAG_TDD_DL, FLAG_TDD_UL, MTU_UDP_PAYLOAD_BYTES,
+    PKT_COMPANION_ACK, PKT_DRAIN_DELAY_PROBE, PKT_HEARTBEAT, PKT_LIGHT_TRAIN, PKT_SATURATION_DATA,
+    PKT_TDD_CONCURRENT, PKT_TDD_DL, PKT_TDD_UL, SMALL_PROBE_PAYLOAD_BYTES, UDP_MAGIC,
 };
-use crate::synthesizer::{synthesize_lines_v2, SynthesisOutput};
+use crate::synthesizer::{synthesize_lines_v2, synthesize_radio_mobility_v2, SynthesisOutput};
 use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -43,6 +44,9 @@ pub struct CaptureConfig {
     pub max_rate_mbps: u32,
     pub bind_ip: Option<String>,
     pub initial_note: Option<String>,
+    /// True = Wireless Mobility Trace (`datasets/wireless/`: zero-interference RSSI/RSRP/RSRQ/SINR/AP/queue);
+    /// False = Full-Duplex Wired Slot Trace (`datasets/wired/`: simultaneous saturation).
+    pub wireless_mode: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -60,6 +64,73 @@ pub struct LiveTelemetry {
     pub saved_server_path: String,
     pub csv_preview: String,
     pub error: String,
+}
+
+fn trace_filename(scenario: &str, wireless_mode: bool) -> String {
+    if wireless_mode {
+        if scenario.ends_with(".hd") {
+            format!("{scenario}.csv")
+        } else {
+            format!("{scenario}.hd.csv")
+        }
+    } else if scenario.ends_with(".fd") {
+        format!("{scenario}.csv")
+    } else {
+        format!("{scenario}.fd.csv")
+    }
+}
+
+fn sat_gap_ns(rate_mbps: f64) -> u64 {
+    let bits_per_sec = (rate_mbps * 1_000_000.0).max(1_000_000.0);
+    ((12_000_000_000.0 / bits_per_sec) as u64).clamp(500, 10_000_000)
+}
+
+fn wireless_tdd_step(
+    elapsed_ms: u64,
+    win_start_ms: Option<u64>,
+    is_server: bool,
+    target_rate_mbps: f64,
+) -> (u8, u8, usize, u64) {
+    if let Some(start) = win_start_ms {
+        if elapsed_ms >= start && elapsed_ms < start + 2000 {
+            let phase_ms = elapsed_ms - start;
+            let sat_gap = sat_gap_ns(target_rate_mbps);
+            return match phase_ms {
+                0..=649 => {
+                    if is_server {
+                        (PKT_TDD_DL, FLAG_TDD_DL, MTU_UDP_PAYLOAD_BYTES, sat_gap)
+                    } else {
+                        (PKT_COMPANION_ACK, FLAG_TDD_DL, SMALL_PROBE_PAYLOAD_BYTES, 50_000_000)
+                    }
+                }
+                650..=749 => (PKT_DRAIN_DELAY_PROBE, 0, SMALL_PROBE_PAYLOAD_BYTES, 4_000_000),
+                750..=799 => {
+                    if is_server {
+                        (PKT_LIGHT_TRAIN, FLAG_LIGHT_TRAIN, 1000, 1_500_000)
+                    } else {
+                        (PKT_DRAIN_DELAY_PROBE, 0, SMALL_PROBE_PAYLOAD_BYTES, 4_000_000)
+                    }
+                }
+                800..=849 => (PKT_DRAIN_DELAY_PROBE, 0, SMALL_PROBE_PAYLOAD_BYTES, 4_000_000),
+                850..=1499 => {
+                    if is_server {
+                        (PKT_COMPANION_ACK, FLAG_TDD_UL, SMALL_PROBE_PAYLOAD_BYTES, 50_000_000)
+                    } else {
+                        (PKT_TDD_UL, FLAG_TDD_UL, MTU_UDP_PAYLOAD_BYTES, sat_gap)
+                    }
+                }
+                1500..=1749 => (PKT_DRAIN_DELAY_PROBE, 0, SMALL_PROBE_PAYLOAD_BYTES, 4_000_000),
+                1750..=1899 => (
+                    PKT_TDD_CONCURRENT,
+                    FLAG_TDD_CONCURRENT,
+                    MTU_UDP_PAYLOAD_BYTES,
+                    sat_gap,
+                ),
+                _ => (PKT_DRAIN_DELAY_PROBE, 0, SMALL_PROBE_PAYLOAD_BYTES, 4_000_000),
+            };
+        }
+    }
+    (PKT_HEARTBEAT, 0, SMALL_PROBE_PAYLOAD_BYTES, 20_000_000)
 }
 
 fn sanitize_path_component(raw: &str, fallback: &str) -> String {
@@ -153,13 +224,14 @@ fn decode_records_and_notes(buf: &[u8]) -> io::Result<(Vec<RawPacketRecord>, Vec
 pub struct ServerConfig {
     pub listen_addr: String,
     pub password: String,
-    pub lines_v2_dir: PathBuf,
+    /// Root datasets directory (saves to `<datasets_dir>/wireless/...` or `<datasets_dir>/wired/...`).
+    pub datasets_dir: PathBuf,
 }
 
 pub fn handle_server_client(
     mut stream: TcpStream,
     password: String,
-    lines_v2_dir: PathBuf,
+    datasets_dir: PathBuf,
     session_seq: u32,
 ) -> io::Result<PathBuf> {
     stream.set_nodelay(true)?;
@@ -174,10 +246,40 @@ pub fn handle_server_client(
     let nonce_str = format!("{now_ns:016x}-{session_seq:08x}");
     write_frame(&mut stream, nonce_str.as_bytes())?;
 
-    // 2. Read AUTH response: "AUTH <hmac_hex> <dataset> <scenario> <duration_ms> <max_rate_mbps>"
+    // 2. Read command:
+    //    - "UPLOAD <hmac_hex> <category> <dataset> <scenario>" (manual upload of reviewed CSV)
+    //    - "AUTH <hmac_hex> <dataset> <scenario> <duration_ms> <max_rate_mbps> [mode] [save|preview]"
     let auth_frame = read_frame(&mut stream, 4096)?;
     let auth_text = String::from_utf8_lossy(&auth_frame);
     let parts: Vec<&str> = auth_text.split_whitespace().collect();
+
+    if parts.len() >= 5 && parts[0] == "UPLOAD" {
+        let client_hmac = parts[1];
+        let expected_hmac = hex_encode(&hmac_sha256(password.as_bytes(), nonce_str.as_bytes()));
+        if client_hmac != expected_hmac {
+            let _ = write_frame(&mut stream, b"ERR invalid_password");
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invalid password HMAC",
+            ));
+        }
+        let category = if parts[2] == "wireless" {
+            "wireless"
+        } else {
+            "wired"
+        };
+        let dataset = sanitize_path_component(parts[3], "field");
+        let scenario = sanitize_path_component(parts[4], "capture");
+        let csv_bytes = read_frame(&mut stream, 64 * 1024 * 1024)?;
+        let target_dir = datasets_dir.join(category).join(&dataset);
+        fs::create_dir_all(&target_dir)?;
+        let csv_path = target_dir.join(trace_filename(&scenario, category == "wireless"));
+        fs::write(&csv_path, &csv_bytes)?;
+        let resp = format!("SAVED {}", csv_path.display());
+        write_frame(&mut stream, resp.as_bytes())?;
+        return Ok(csv_path);
+    }
+
     if parts.len() < 6 || parts[0] != "AUTH" {
         let _ = write_frame(&mut stream, b"ERR malformed_auth");
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "malformed auth"));
@@ -188,6 +290,10 @@ pub fn handle_server_client(
     let scenario = sanitize_path_component(parts[3], "capture");
     let duration_ms: u64 = parts[4].parse().unwrap_or(10_000).clamp(200, 600_000);
     let max_rate_mbps: u32 = parts[5].parse().unwrap_or(48).clamp(1, 2000);
+    let mode_tok = parts.get(6).copied().unwrap_or("wired");
+    let wireless_mode = mode_tok == "wireless" || mode_tok == "radio";
+    let save_mode_tok = parts.get(7).copied().unwrap_or("save");
+    let save_to_disk = save_mode_tok != "preview";
 
     let expected_hmac = hex_encode(&hmac_sha256(password.as_bytes(), nonce_str.as_bytes()));
     if client_hmac != expected_hmac {
@@ -217,6 +323,7 @@ pub fn handle_server_client(
     let peer_addr_slot: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
     let last_peer_tx_us = Arc::new(AtomicU64::new(0));
     let rx_bytes_window = Arc::new(AtomicU64::new(0));
+    let server_tdd_trigger_ms = Arc::new(AtomicU64::new(0));
 
     // Server Dedicated RX Thread: blocks directly on kernel recv_from for minimum timestamp jitter
     let udp_rx = udp_sock.try_clone()?;
@@ -225,6 +332,7 @@ pub fn handle_server_client(
     let peer_slot_rx = Arc::clone(&peer_addr_slot);
     let last_peer_tx_rx = Arc::clone(&last_peer_tx_us);
     let rx_bytes_rx = Arc::clone(&rx_bytes_window);
+    let srv_tdd_rx = Arc::clone(&server_tdd_trigger_ms);
 
     let rx_handle = thread::spawn(move || {
         let mut buf = [0u8; 2048];
@@ -238,6 +346,13 @@ pub fn handle_server_client(
                     if hdr.session_id == session_seq {
                         last_peer_tx_rx.store(hdr.tx_us, Ordering::Relaxed);
                         rx_bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+                        if hdr.flags & (FLAG_TDD_DL | FLAG_TDD_UL | FLAG_TDD_CONCURRENT) != 0 {
+                            let cur_ms = rx_us / 1000;
+                            let prev = srv_tdd_rx.load(Ordering::Relaxed);
+                            if cur_ms >= prev + 2000 {
+                                srv_tdd_rx.store(cur_ms, Ordering::Relaxed);
+                            }
+                        }
                         if let Ok(mut p) = peer_slot_rx.lock() {
                             if p.is_none() {
                                 *p = Some(src);
@@ -273,6 +388,7 @@ pub fn handle_server_client(
     let peer_slot_tx = Arc::clone(&peer_addr_slot);
     let last_peer_tx_tx = Arc::clone(&last_peer_tx_us);
     let rx_bytes_tx = Arc::clone(&rx_bytes_window);
+    let srv_tdd_tx = Arc::clone(&server_tdd_trigger_ms);
 
     let tx_handle = thread::spawn(move || {
         let mut down_seq: u32 = 1;
@@ -317,13 +433,13 @@ pub fn handle_server_client(
             }
             let cycle_id = (elapsed_ms / 2000) as u16;
             let phase_ms = elapsed_ms % 2000;
-            let in_drain = phase_ms >= 1850;
-            let (pkt_type, pkt_len, gap_ns) = if in_drain {
-                (PKT_DRAIN_DELAY_PROBE, SMALL_PROBE_PAYLOAD_BYTES, 2_000_000u64)
+            let (pkt_type, pkt_flags, pkt_len, gap_ns) = if wireless_mode {
+                let tdd_start = srv_tdd_tx.load(Ordering::Relaxed);
+                wireless_tdd_step(elapsed_ms, Some(tdd_start), true, target_down_rate_mbps)
+            } else if phase_ms >= 1850 {
+                (PKT_DRAIN_DELAY_PROBE, 0u8, SMALL_PROBE_PAYLOAD_BYTES, 2_000_000u64)
             } else {
-                let bits_per_sec = (target_down_rate_mbps * 1_000_000.0).max(1_000_000.0);
-                let gap = ((12_000_000_000.0 / bits_per_sec) as u64).clamp(500, 10_000_000);
-                (PKT_SATURATION_DATA, MTU_UDP_PAYLOAD_BYTES, gap)
+                (PKT_SATURATION_DATA, 0u8, MTU_UDP_PAYLOAD_BYTES, sat_gap_ns(target_down_rate_mbps))
             };
 
             let now = Instant::now();
@@ -342,7 +458,7 @@ pub fn handle_server_client(
                 let hdr = UdpProbeHeader {
                     magic: UDP_MAGIC,
                     pkt_type,
-                    flags: 0,
+                    flags: pkt_flags,
                     session_id: session_seq,
                     seq: down_seq,
                     cycle_id,
@@ -371,18 +487,37 @@ pub fn handle_server_client(
     let (down_records, notes) = decode_records_and_notes(&upload_frame)?;
     let up_recs = up_records.lock().map(|g| g.clone()).unwrap_or_default();
 
-    // 6. Synthesize Lines v2 CSV and save directly to `lines_v2_dir/<dataset>/<scenario>.csv`
-    let synth: SynthesisOutput = synthesize_lines_v2(&up_recs, &down_records, &notes, duration_ms);
-    let target_dir = lines_v2_dir.join(&dataset);
-    fs::create_dir_all(&target_dir)?;
-    let csv_path = target_dir.join(format!("{scenario}.csv"));
-    fs::write(&csv_path, synth.csv_text.as_bytes())?;
+    // 6. Synthesize Wireless Mobility CSV (`datasets/wireless/.../*.hd.csv`) or Full-Duplex Wired CSV (`datasets/wired/.../*.fd.csv`)
+    let synth: SynthesisOutput = if wireless_mode {
+        synthesize_radio_mobility_v2(&up_recs, &down_records, &notes, duration_ms)
+    } else {
+        synthesize_lines_v2(&up_recs, &down_records, &notes, duration_ms)
+    };
+    let category = if wireless_mode { "wireless" } else { "wired" };
+    let fname = trace_filename(&scenario, wireless_mode);
+    let target_dir = datasets_dir.join(category).join(&dataset);
+    let csv_path = target_dir.join(&fname);
+    if save_to_disk {
+        fs::create_dir_all(&target_dir)?;
+        fs::write(&csv_path, synth.csv_text.as_bytes())?;
+    }
 
-    // 7. Send response frame back to Client with saved path, summary metrics, and CSV text (up to 400 rows for visualizer)
-    let preview_lines: Vec<&str> = synth.csv_text.lines().take(400).collect();
+    // 7. Send response frame back to Client with saved/preview status, summary metrics, and CSV text
+    let preview_text = if save_to_disk {
+        let preview_lines: Vec<&str> = synth.csv_text.lines().take(400).collect();
+        preview_lines.join("\n")
+    } else {
+        // In preview-first mode, send full CSV so the client can review and upload it verbatim
+        synth.csv_text.clone()
+    };
+    let status_line = if save_to_disk {
+        format!("SAVED {}", csv_path.display())
+    } else {
+        format!("PREVIEW {category}/{dataset}/{fname}")
+    };
     let response_text = format!(
-        "SAVED {}\nSUMMARY duration_ms={} up_pkts={} down_pkts={} avg_up_pkts_ms={:.3} avg_down_pkts_ms={:.3} base_up_delay_ms={:.2} base_down_delay_ms={:.2} up_queue_pkts={} down_queue_pkts={} up_drops={} down_drops={} rows={}\n{}",
-        csv_path.display(),
+        "{}\nSUMMARY duration_ms={} up_pkts={} down_pkts={} avg_up_pkts_ms={:.3} avg_down_pkts_ms={:.3} base_up_delay_ms={:.2} base_down_delay_ms={:.2} up_queue_pkts={} down_queue_pkts={} up_drops={} down_drops={} rows={}\n{}",
+        status_line,
         synth.summary.duration_ms,
         up_recs.len(),
         down_records.len(),
@@ -395,7 +530,7 @@ pub fn handle_server_client(
         synth.summary.up_non_congestion_drops,
         synth.summary.down_non_congestion_drops,
         synth.summary.total_csv_rows,
-        preview_lines.join("\n")
+        preview_text
     );
     write_frame(&mut stream, response_text.as_bytes())?;
     Ok(csv_path)
@@ -403,13 +538,14 @@ pub fn handle_server_client(
 
 pub fn run_server_blocking(cfg: ServerConfig, max_sessions: Option<usize>) -> io::Result<()> {
     let listener = TcpListener::bind(&cfg.listen_addr)?;
-    fs::create_dir_all(&cfg.lines_v2_dir)?;
+    fs::create_dir_all(cfg.datasets_dir.join("wireless"))?;
+    fs::create_dir_all(cfg.datasets_dir.join("wired"))?;
     let mut count = 0usize;
     for incoming in listener.incoming() {
         let stream = incoming?;
         count += 1;
         let pwd = cfg.password.clone();
-        let dir = cfg.lines_v2_dir.clone();
+        let dir = cfg.datasets_dir.clone();
         let seq = count as u32;
         if max_sessions == Some(1) {
             handle_server_client(stream, pwd, dir, seq)?;
@@ -488,13 +624,26 @@ pub fn run_capture_client(
     // 2. Receive challenge nonce and authenticate with HMAC-SHA256
     let nonce_bytes = read_frame(&mut tcp, 1024)?;
     let hmac_hex = hex_encode(&hmac_sha256(cfg.password.as_bytes(), &nonce_bytes));
+    let mode_token = if cfg.wireless_mode { "wireless" } else { "wired" };
+    let save_token = if cfg
+        .initial_note
+        .as_deref()
+        .unwrap_or("")
+        .contains("save=manual")
+    {
+        "preview"
+    } else {
+        "save"
+    };
     let auth_cmd = format!(
-        "AUTH {} {} {} {} {}",
+        "AUTH {} {} {} {} {} {} {}",
         hmac_hex,
         sanitize_path_component(&cfg.dataset, "field"),
         sanitize_path_component(&cfg.scenario, "trace"),
         cfg.duration_ms,
-        cfg.max_rate_mbps.max(1)
+        cfg.max_rate_mbps.max(1),
+        mode_token,
+        save_token
     );
     write_frame(&mut tcp, auth_cmd.as_bytes())?;
 
@@ -612,6 +761,7 @@ pub fn run_capture_client(
     let mut win_tx_bytes = 0u64;
     let mut win_start = Instant::now();
     let mut up_pkts_total = 0u64;
+    let mut client_tdd_win_start: u64 = 0;
 
     while !handle.stop_flag.load(Ordering::Relaxed) {
         let elapsed_ms = origin.elapsed().as_millis() as u64;
@@ -621,13 +771,12 @@ pub fn run_capture_client(
 
         let cycle_id = (elapsed_ms / 2000) as u16;
         let phase_ms = elapsed_ms % 2000;
-        let in_drain = phase_ms >= 1850;
-        let (pkt_type, pkt_len, gap_ns) = if in_drain {
-            (PKT_DRAIN_DELAY_PROBE, SMALL_PROBE_PAYLOAD_BYTES, 2_000_000u64)
+        let (pkt_type, pkt_flags, pkt_len, gap_ns) = if cfg.wireless_mode {
+            wireless_tdd_step(elapsed_ms, Some(client_tdd_win_start), false, target_up_rate_mbps)
+        } else if phase_ms >= 1850 {
+            (PKT_DRAIN_DELAY_PROBE, 0u8, SMALL_PROBE_PAYLOAD_BYTES, 2_000_000u64)
         } else {
-            let bits_per_sec = (target_up_rate_mbps * 1_000_000.0).max(1_000_000.0);
-            let gap = ((12_000_000_000.0 / bits_per_sec) as u64).clamp(500, 10_000_000);
-            (PKT_SATURATION_DATA, MTU_UDP_PAYLOAD_BYTES, gap)
+            (PKT_SATURATION_DATA, 0u8, MTU_UDP_PAYLOAD_BYTES, sat_gap_ns(target_up_rate_mbps))
         };
 
         let now = Instant::now();
@@ -644,7 +793,7 @@ pub fn run_capture_client(
                 let hdr = UdpProbeHeader {
                     magic: UDP_MAGIC,
                     pkt_type,
-                    flags: 0,
+                    flags: pkt_flags,
                     session_id,
                     seq: up_seq,
                     cycle_id,
@@ -668,6 +817,18 @@ pub fn run_capture_client(
         // Update live telemetry & closed-loop rate every 100 ms
         let win_s = win_start.elapsed().as_secs_f64();
         if win_s >= 0.1 {
+            if cfg.wireless_mode && elapsed_ms >= client_tdd_win_start + 2000 {
+                if let Ok(notes_g) = handle.notes.lock() {
+                    if notes_g
+                        .iter()
+                        .rev()
+                        .take(8)
+                        .any(|n| n.time_ms >= client_tdd_win_start + 2000 && n.note.contains("TRIGGER_TDD"))
+                    {
+                        client_tdd_win_start = elapsed_ms;
+                    }
+                }
+            }
             let rx_b = win_rx_bytes.swap(0, Ordering::Relaxed);
             let up_mbps = (win_tx_bytes as f64 * 8.0) / (win_s * 1_000_000.0);
             let down_mbps = (rx_b as f64 * 8.0) / (win_s * 1_000_000.0);
@@ -736,6 +897,46 @@ pub fn run_capture_client(
         *guard = final_tel.clone();
     }
     Ok(final_tel)
+}
+
+/// Upload a previously previewed/reviewed CSV to the authenticated Trace Server for disk persistence.
+pub fn upload_csv_to_server(
+    server_addr: &str,
+    password: &str,
+    category: &str,
+    dataset: &str,
+    scenario: &str,
+    csv_text: &str,
+) -> io::Result<String> {
+    let mut tcp = TcpStream::connect(server_addr)?;
+    tcp.set_nodelay(true)?;
+    tcp.set_read_timeout(Some(Duration::from_secs(60)))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(60)))?;
+
+    let nonce_bytes = read_frame(&mut tcp, 1024)?;
+    let hmac_hex = hex_encode(&hmac_sha256(password.as_bytes(), &nonce_bytes));
+    let cat = if category == "wireless" {
+        "wireless"
+    } else {
+        "wired"
+    };
+    let cmd = format!(
+        "UPLOAD {} {} {} {}",
+        hmac_hex,
+        cat,
+        sanitize_path_component(dataset, "field"),
+        sanitize_path_component(scenario, "trace")
+    );
+    write_frame(&mut tcp, cmd.as_bytes())?;
+    write_frame(&mut tcp, csv_text.as_bytes())?;
+
+    let resp_bytes = read_frame(&mut tcp, 4096)?;
+    let resp_str = String::from_utf8_lossy(&resp_bytes).into_owned();
+    if let Some(path) = resp_str.strip_prefix("SAVED ") {
+        Ok(path.trim().to_string())
+    } else {
+        Err(io::Error::other(format!("server upload failed: {resp_str}")))
+    }
 }
 
 pub static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);

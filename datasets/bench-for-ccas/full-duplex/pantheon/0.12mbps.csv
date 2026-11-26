@@ -1,0 +1,4 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,B,1,10,64,pantheon/0.12mbps: avg=0.12Mbps delay=10ms (RTT=20ms) q=64pkts
+1,B,0,,,
+100,B,0,,,end

@@ -844,10 +844,16 @@ LineV2ScenarioData ReadLineV2Csv(const std::string& file, double defaultDelayMs)
     size_t delayIdx = 0, upDelayIdx = 0, downDelayIdx = 0;
     bool hasQueue = false, hasUpQueue = false, hasDownQueue = false;
     size_t queueIdx = 0, upQueueIdx = 0, downQueueIdx = 0;
+    bool hasComment = false;
+    size_t commentIdx = 0;
 
     V2DirParserState upSt, downSt;
     upSt.lastValidDelay = defaultDelayMs;
     downSt.lastValidDelay = defaultDelayMs;
+
+    bool isHalfDuplex = false;
+    bool isRadioMobility = false;
+    std::vector<LineV2RadioEvent> radioEvents;
 
     int64_t prevT = -1;
     size_t rowCount = 0;
@@ -895,6 +901,7 @@ LineV2ScenarioData ReadLineV2Csv(const std::string& file, double defaultDelayMs)
             if (cols.count("queue")) { hasQueue = true; queueIdx = cols["queue"]; }
             if (cols.count("up_queue")) { hasUpQueue = true; upQueueIdx = cols["up_queue"]; }
             if (cols.count("down_queue")) { hasDownQueue = true; downQueueIdx = cols["down_queue"]; }
+            if (cols.count("comment")) { hasComment = true; commentIdx = cols["comment"]; }
             continue;
         }
 
@@ -967,6 +974,51 @@ LineV2ScenarioData ReadLineV2Csv(const std::string& file, double defaultDelayMs)
                                 "Initial t=0 capacity required in " << file << ":" << lineNo);
         }
 
+        if (hasComment && commentIdx < fields.size())
+        {
+            const std::string cmt = TrimStr(fields[commentIdx]);
+            if (cmt.find("duplex=half") != std::string::npos ||
+                cmt.find("duplex=radio") != std::string::npos ||
+                cmt.find("RADIO ") != std::string::npos)
+            {
+                isHalfDuplex = true;
+            }
+            if (cmt.find("RADIO ") != std::string::npos)
+            {
+                isRadioMobility = true;
+                LineV2RadioEvent rev;
+                rev.ms = t;
+                std::istringstream css(cmt);
+                std::string tok;
+                while (css >> tok)
+                {
+                    auto eq = tok.find('=');
+                    if (eq == std::string::npos) continue;
+                    std::string k = tok.substr(0, eq);
+                    std::string v = tok.substr(eq + 1);
+                    try
+                    {
+                        if (k == "tech") rev.tech = v;
+                        else if (k == "id") rev.cellOrBssid = v;
+                        else if (k == "rssi") rev.rssiDbm = std::stod(v);
+                        else if (k == "rsrq") rev.rsrqDb = std::stod(v);
+                        else if (k == "sinr") rev.sinrDb = std::stod(v);
+                        else if (k == "busy") rev.busyLoad = std::clamp(std::stod(v), 0.0, 0.95);
+                        else if (k == "wan_rtt") rev.wanRttMs = std::max(0.5, std::stod(v));
+                        else if (k == "event")
+                        {
+                            if (v.find("SOFT_HO") != std::string::npos) rev.isSoftHandover = true;
+                            if (v.find("HARD_HO") != std::string::npos) rev.isHardHandover = true;
+                        }
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                radioEvents.push_back(std::move(rev));
+            }
+        }
+
         prevT = t;
         ++rowCount;
     }
@@ -978,6 +1030,9 @@ LineV2ScenarioData ReadLineV2Csv(const std::string& file, double defaultDelayMs)
 
     LineV2ScenarioData out;
     out.endMs = prevT;
+    out.isHalfDuplex = isHalfDuplex;
+    out.isRadioMobility = isRadioMobility;
+    out.radioEvents = std::move(radioEvents);
     FinalizeV2DirectionSchedule(upSt, out.endMs, out.up);
     FinalizeV2DirectionSchedule(downSt, out.endMs, out.down);
     return out;

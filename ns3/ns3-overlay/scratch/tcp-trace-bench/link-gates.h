@@ -212,16 +212,47 @@ class MahimahiGate : public ErrorModel
 
     void SetupLinesV2(Ptr<PointToPointNetDevice> dev,
                       const LineV2DirectionSchedule& sched,
-                      uint64_t defaultLimitBytes)
+                      uint64_t defaultLimitBytes,
+                      bool isDataDirection = true)
     {
         m_v2Mode = true;
         m_v2Sched = sched;
         m_dev = dev;
         m_defaultLimitBytes = defaultLimitBytes;
+        m_isDataDirection = isDataDirection;
         m_limit = sched.hasExplicitQueue ? (sched.initialQueuePackets * 1500ULL) : defaultLimitBytes;
         m_loss = 0;
         m_uniform = CreateObject<UniformRandomVariable>();
         ScheduleNext();
+    }
+
+    /**
+     * Bind two MahimahiGates (Data and ACK) to a shared half-duplex radio medium
+     * (Wi-Fi CSMA/CA or 5G/4G TDD) with optional background multi-user contention schedule.
+     *
+     * Key physical guarantee:
+     * - Each millisecond starts with `1.0 - busyLoad(t)` free shared airtime.
+     * - The primary direction (Data) only consumes airtime proportional to the bytes
+     *   ACTUALLY sent by the congestion control algorithm (`bytesSent / maxCapBytes`).
+     * - If the congestion control algorithm does NOT saturate the link at tick `t`,
+     *   the unused airtime remains 100% available for the opposite direction (ACKs/downlink)!
+     */
+    void SetupHalfDuplexCoupling(MahimahiGate* peerGate,
+                                 const std::vector<LineV2RadioEvent>& radioEvents)
+    {
+        m_halfDuplexCoupled = true;
+        m_peerGate = peerGate;
+        m_radioEvents = radioEvents;
+    }
+
+    double GetLastTickAirtimeUsed() const
+    {
+        return m_lastTickAirtimeUsed;
+    }
+
+    int64_t GetLastTickServedMs() const
+    {
+        return m_lastTickServedMs;
     }
 
     /** @return opportunities since the previous call */
@@ -428,12 +459,50 @@ class MahimahiGate : public ErrorModel
             }
             m_opportunities += totalNormalCount;
 
+            // Compute shared half-duplex airtime scaling factor:
+            // 1. Background multi-user contention (`busyLoad` from competing Wi-Fi STAs / cellular users)
+            //    consumes part of the shared medium when competing traffic is active.
+            // 2. Peer direction's ACTUAL transmitted airtime in the current/previous millisecond
+            //    couples uplink and downlink dynamically: if the congestion control algorithm did NOT
+            //    saturate its direction, `peerUsed` is small and this direction gets full capacity!
+            double airtimeScale = 1.0;
+            double contentionJitterMs = 0.0;
+            if (m_halfDuplexCoupled)
+            {
+                double bgBusy = 0.0;
+                if (!m_radioEvents.empty())
+                {
+                    auto rit = std::upper_bound(m_radioEvents.begin(), m_radioEvents.end(), queryMs,
+                        [](int64_t t, const LineV2RadioEvent& r) { return t < r.ms; });
+                    if (rit != m_radioEvents.begin())
+                    {
+                        const auto& rev = *std::prev(rit);
+                        bgBusy = std::clamp(rev.busyLoad, 0.0, 0.85);
+                        if (bgBusy > 0.15)
+                        {
+                            // Multi-user CSMA/CA or PRB contention micro-jitter
+                            contentionJitterMs = bgBusy * 3.5 * m_uniform->GetValue(0.2, 1.0);
+                        }
+                    }
+                }
+                double peerUsed = 0.0;
+                if (m_peerGate != nullptr && std::abs(m_peerGate->GetLastTickServedMs() - nowMs) <= 1)
+                {
+                    peerUsed = std::clamp(m_peerGate->GetLastTickAirtimeUsed(), 0.0, 0.85);
+                }
+                // Always reserve at least 15% control/ACK airtime so small TCP ACKs are never starved
+                const double minFloor = m_isDataDirection ? 0.15 : 0.20;
+                airtimeScale = std::clamp(1.0 - 0.55 * bgBusy - 0.75 * peerUsed, minFloor, 1.0);
+            }
+
             // Accumulate fractional byte credit across milliseconds for normal delivery batches.
-            double totalNormalBytes = 1500.0 * totalNormalCount + m_fractionalBytes;
+            const double maxUncontendedBytes = 1500.0 * totalNormalCount;
+            double totalNormalBytes = maxUncontendedBytes * airtimeScale + m_fractionalBytes;
             uint64_t totalNormalQuota = static_cast<uint64_t>(std::floor(totalNormalBytes + 1e-9));
             m_fractionalBytes = std::max(0.0, totalNormalBytes - totalNormalQuota);
             double consumedNormalCount = 0.0;
             uint64_t allocatedNormalSoFar = 0;
+            uint64_t actualBytesTransmittedThisTick = 0;
 
             for (const auto& b : *batches)
             {
@@ -474,6 +543,7 @@ class MahimahiGate : public ErrorModel
                         const uint32_t now = std::min<uint64_t>(left, need);
                         left -= now;
                         m_sentOfHead += now;
+                        actualBytesTransmittedThisTick += now;
                         if (now == need)
                         {
                             m_buffer.pop_front();
@@ -487,7 +557,8 @@ class MahimahiGate : public ErrorModel
                                 m_qdelayTimesS.push_back(Simulator::Now().GetSeconds());
                                 m_deliveredPkts++;
                             }
-                            const Time propDelay = NanoSeconds(std::llround(std::max(0.0, b.delayMs) * 1e6));
+                            const double effDelayMs = std::max(0.0, b.delayMs + contentionJitterMs);
+                            const Time propDelay = NanoSeconds(std::llround(effDelayMs * 1e6));
                             m_lastArrival = std::max(m_lastArrival, Simulator::Now() + propDelay);
                             Simulator::Schedule(m_lastArrival - Simulator::Now(),
                                                 &MahimahiGate::DeliverDelayedV2,
@@ -497,6 +568,15 @@ class MahimahiGate : public ErrorModel
                     }
                 }
             }
+            m_lastTickServedMs = nowMs;
+            m_lastTickAirtimeUsed = (maxUncontendedBytes > 1.0)
+                                        ? std::clamp(static_cast<double>(actualBytesTransmittedThisTick) / maxUncontendedBytes, 0.0, 1.0)
+                                        : 0.0;
+        }
+        else
+        {
+            m_lastTickServedMs = nowMs;
+            m_lastTickAirtimeUsed = 0.0;
         }
         ScheduleNext();
     }
@@ -538,6 +618,12 @@ class MahimahiGate : public ErrorModel
 
     bool m_lineMode{false};
     bool m_v2Mode{false};
+    bool m_isDataDirection{true};
+    bool m_halfDuplexCoupled{false};
+    MahimahiGate* m_peerGate{nullptr};
+    std::vector<LineV2RadioEvent> m_radioEvents;
+    double m_lastTickAirtimeUsed{0.0};
+    int64_t m_lastTickServedMs{-1};
     LineV2DirectionSchedule m_v2Sched;
     uint64_t m_defaultLimitBytes{500000};
     int64_t m_tick{0};

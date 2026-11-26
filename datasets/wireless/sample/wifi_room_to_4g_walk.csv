@@ -1,0 +1,8 @@
+time,tech,ssid,ap_id,freq_mhz,rssi_dbm,rsrq_db,sinr_db,tx_phy_mbps,rx_phy_mbps,busy_load,ap_queue_pkts,event,comment
+0,WIFI,HomeMesh,AP1_Room_5G,5180,-50,-3,34,600,866,0.05,600,,房间内靠近5GHz Wi-Fi 6主路由(1人独享 队列600包)
+1000,WIFI,HomeMesh,AP1_Room_5G,5180,-51,-3,33,600,866,0.65,600,,房间内多人共享Wi-Fi(空口忙占率65%触发CSMA争用)
+1800,WIFI,HomeMesh,AP1_Room_5G,5180,-78,-5,12,144,216,0.20,600,,拿着手机走出房间门(隔墙5GHz信号衰减)
+2200,WIFI,HomeMesh,AP2_Hall_24G,2412,-62,-4,21,72,84,0.35,160,ROAM_HOLD_35MS,同SSID漫游切换至走廊2.4GHz穿墙扩展器(35ms暂存 队列缩为160包)
+3000,LTE,CELL,PCI_101,1800,-84,-8,16,48,150,0.25,900,HARD_HO_FLUSH,走出楼门Wi-Fi断开(清空旧AP队列)硬切入室外4G基站PCI_101
+3850,LTE,CELL,PCI_102,1800,-79,-6,22,84,216,0.15,960,SOFT_HO_HOLD_50MS,高铁/高速50ms基站X2软切换(RLC缓存不丢包)切入PCI_102
+5000,LTE,CELL,PCI_102,1800,-79,-6,22,0,0,0,0,END,end

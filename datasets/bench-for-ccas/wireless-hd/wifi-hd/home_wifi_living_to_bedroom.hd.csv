@@ -1,0 +1,6 @@
+time_ms,tech,ssid,ap_id,freq_mhz,bw_mhz,rssi_dbm,sinr_db,busy_load,bg_users,bg_mode,ap_qdisc,tdd_ul_ratio,ap_queue_pkts,sta_queue_pkts,event,comment
+0,WIFI6,HomeMesh,AP1_5G,5180,80,-48,34,0.04,0,ELASTIC,FIFO,,520,240,,客厅独享 5GHz 80MHz (src=QBSS; eta_hd=0.86; dl_ref=410M; ul_ref=330M)
+2000,,,,,,,,0.75,1,ELASTIC,,,,,,室友开启 TCP 4K 下载，同 AP 公平竞争
+4000,,,,,,-76,14,0.22,1,,,,,,,走入卧室关门穿墙衰减
+5500,WIFI5,,AP2_24G,2412,20,-61,20,0.38,2,BURSTY,,,160,120,ROAM_HOLD_35MS,同SSID漫游至走廊2.4GHz(35ms暂存，队列缩容)
+8000,,,,,,,,,,,,,,,END,end

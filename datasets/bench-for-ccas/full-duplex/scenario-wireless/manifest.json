@@ -1,0 +1,86 @@
+{
+  "group": "scenario-wireless",
+  "description": "Curated real-world wireless, cellular, Wi-Fi, and LEO satellite bottleneck scenarios",
+  "scenarios": [
+    {
+      "name": "4g_lte_driving",
+      "trace": "4g_lte_driving.csv",
+      "description": "4G LTE urban vehicular driving (12-72 Mbps, RTT 56-84 ms, eNB handover Hold & HARQ jitter, 512 KB queue)"
+    },
+    {
+      "name": "4g_highway_highspeed",
+      "trace": "4g_highway_highspeed.csv",
+      "description": "4G LTE 120 km/h highway (12-60 Mbps, RTT 64-124 ms, frequent eNB handovers & edge ~1% loss, 512 KB queue)"
+    },
+    {
+      "name": "4g_highspeed_rail_weak",
+      "trace": "4g_highspeed_rail_weak.csv",
+      "description": "4G LTE 300 km/h high-speed rail weak corridor (12-48 Mbps, RTT 70-150 ms, 200-350 ms tunnel Holds, ~1-1.5% loss)"
+    },
+    {
+      "name": "5g_sub6_2mb",
+      "trace": "5g_sub6_2mb.csv",
+      "description": "5G Sub-6G (36-240 Mbps, RTT 24 ms, HARQ jitter, 2 MB / 1365 pkts queue)"
+    },
+    {
+      "name": "5g_highway_nsa_handover",
+      "trace": "5g_highway_nsa_handover.csv",
+      "description": "5G NSA/SA highway mixed coverage (36-180 Mbps, RTT 38-86 ms, 5G<->4G fallback handovers, 1.5 MB queue)"
+    },
+    {
+      "name": "5g_mmwave_blockage",
+      "trace": "5g_mmwave_blockage.csv",
+      "description": "5G mmWave blockage (48-480 Mbps, 60 ms Hold, 4 MB / 2730 pkts queue)"
+    },
+    {
+      "name": "5g_highspeed_rail",
+      "trace": "5g_highspeed_rail.csv",
+      "description": "5G high-speed rail tunnel handover (36-180 Mbps, RTT 44-112 ms, 180-260 ms Hold & Doppler HARQ jitter/loss)"
+    },
+    {
+      "name": "leo_starlink_handover",
+      "trace": "leo_starlink_handover.csv",
+      "description": "LEO Starlink handover (84-144 Mbps, RTT 32->70->40 ms, 1 MB / 680 pkts queue)"
+    },
+    {
+      "name": "leo_starlink_high_bdp_jitter",
+      "trace": "leo_starlink_high_bdp_jitter.csv",
+      "description": "LEO Starlink high-BDP jittery link (180-360 Mbps, RTT 52-96 ms, 15s reconfig & ~0.2% loss, 4 MB queue)"
+    },
+    {
+      "name": "geo_satellite_lossy",
+      "trace": "geo_satellite_lossy.csv",
+      "description": "GEO satellite high-delay lossy link (12-36 Mbps, RTT 520-620 ms, ~2% loss & jitter, 2 MB queue)"
+    },
+    {
+      "name": "cellular_remote_high_delay_loss",
+      "trace": "cellular_remote_high_delay_loss.csv",
+      "description": "Remote weak 4G cellular (12-36 Mbps, RTT 140-240 ms, ~3% physical loss & deep fades, 512 KB queue)"
+    },
+    {
+      "name": "subway_commute_deep_fade",
+      "trace": "subway_commute_deep_fade.csv",
+      "description": "Urban subway commute (station 96-120 Mbps RTT ~40 ms <-> tunnel 12-24 Mbps RTT 90-120 ms, Hold/Flush)"
+    },
+    {
+      "name": "wifi6_contention",
+      "trace": "wifi6_contention.csv",
+      "description": "Wi-Fi 6 airtime contention (48-180 Mbps, CSMA/CA jitter & ~0.5% loss, 384 KB queue)"
+    },
+    {
+      "name": "wifi_weak_signal_loss",
+      "trace": "wifi_weak_signal_loss.csv",
+      "description": "Weak-signal through-wall Wi-Fi (24-60 Mbps, RTT 8 ms, ~2% loss & L2 jitter, 256 KB queue)"
+    },
+    {
+      "name": "wifi_campus_roaming_loss",
+      "trace": "wifi_campus_roaming_loss.csv",
+      "description": "Campus/enterprise Wi-Fi roaming & interference (24-120 Mbps, RTT 16-50 ms, AP handoffs & 0.5-1.5% loss)"
+    },
+    {
+      "name": "cellular_hold_vs_flush",
+      "trace": "cellular_hold_vs_flush.csv",
+      "description": "Cellular link outage: smooth Hold vs hardware reset queue Flush"
+    }
+  ]
+}

@@ -190,16 +190,20 @@ TcpCopaAutoV3::CongControl(Ptr<TcpSocketState> tcb,
         srtt_us = rtt_sample_us;
     }
 
-    u32 acked_pkts = rs.m_ackedSacked > 0 ? std::max<u32>(rs.m_ackedSacked / mss, 1U) : 1U;
-    u64 rate_bps = rs.m_deliveryRate.GetBitRate() / 8ULL;
-    bool app_limited = rs.m_isAppLimited;
-    bool low_flight = rs.m_isAppLimited && (rs.m_priorInFlight <= 4U * mss);
-
     /* Strict default-mode loss insensitivity: only competitive TCPCOOP reacts to SACK loss */
     if (rs.m_bytesLoss > 0 && m_st.competitive)
     {
         copa_v3_on_loss(&m_st, now_us, false);
     }
+    if (rs.m_ackedSacked == 0)
+    {
+        return;
+    }
+
+    u32 acked_pkts = std::max<u32>(rs.m_ackedSacked / mss, 1U);
+    u64 rate_bps = rs.m_deliveryRate.GetBitRate() / 8ULL;
+    bool app_limited = rs.m_isAppLimited;
+    bool low_flight = rs.m_isAppLimited && (rs.m_priorInFlight <= 4U * mss);
 
     u32 prev_delta_q20 = m_st.delta_q20;
     u32 new_cwnd = copa_v3_on_ack(&m_st, now_us, rtt_sample_us, srtt_us,

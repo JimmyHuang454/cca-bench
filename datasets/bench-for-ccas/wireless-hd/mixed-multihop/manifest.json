@@ -1,0 +1,30 @@
+{
+  "group": "mixed-multihop",
+  "description": "Mixed wireless half-duplex (*.hd.csv) access + full-duplex fiber backhaul (*.fd.csv) two-hop cascades",
+  "scenarios": [
+    {
+      "name": "home_wifi_to_fiber",
+      "hops": [
+        "../wifi-hd/home_wifi_living_to_bedroom.hd.csv",
+        "home_100m_fiber.fd.csv"
+      ],
+      "description": "Two-hop home path: Wi-Fi 6/5 roaming (*.hd.csv) -> 100M fiber uplink/downlink (*.fd.csv)"
+    },
+    {
+      "name": "cafe_wifi_to_fiber",
+      "hops": [
+        "../wifi-hd/cafe_multi_user.hd.csv",
+        "home_100m_fiber.fd.csv"
+      ],
+      "description": "Two-hop cafe path: multi-user bursty Wi-Fi 6 (*.hd.csv) -> 100M fiber (*.fd.csv)"
+    },
+    {
+      "name": "5g_tdd_to_fiber",
+      "hops": [
+        "../cellular-hd/5g_tdd_commute.hd.csv",
+        "home_100m_fiber.fd.csv"
+      ],
+      "description": "Two-hop cellular path: 5G TDD PF/HARQ (*.hd.csv) -> wired backhaul (*.fd.csv)"
+    }
+  ]
+}

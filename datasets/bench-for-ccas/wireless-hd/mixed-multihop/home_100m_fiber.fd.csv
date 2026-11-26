@@ -1,0 +1,6 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,4,10,300,家用光纤上行: 48 Mbps / 10 ms / 300 包队列
+0,D,10,12,400,家用光纤下行: 120 Mbps / 12 ms / 400 包队列
+3500,U,3,14,250,晚高峰上行波动: 36 Mbps / 14 ms
+6000,U,4,10,300,恢复稳态
+8000,B,0,,,end

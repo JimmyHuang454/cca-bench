@@ -1,0 +1,148 @@
+% !TEX program = xelatex
+\documentclass[lettersize,journal]{IEEEtran}
+
+% ---- 标准数学、算法与表格宏包 ----
+\usepackage{amsmath,amsfonts,amssymb,amsthm,mathtools}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{makecell}
+\usepackage[caption=false,font=normalsize,labelfont=sf,textfont=sf]{subfig}
+\usepackage{textcomp}
+\usepackage{stfloats}
+\PassOptionsToPackage{hyphens}{url}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{cite}
+\usepackage{enumitem}
+\usepackage{pifont}
+\usepackage[section]{placeins}
+\usepackage{xcolor}
+
+% ---- 中文支持（XeLaTeX + ctex）----
+\usepackage[scheme=plain]{ctex}
+
+% ---- 矢量绘图（TikZ & PGFPlots）----
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric}
+
+% ---- 克制、独立的网络测量论文图表配色（Okabe-Ito 学术色系）----
+\definecolor{pnavy}{RGB}{27,63,115}     % 深海蓝：控制面 / 主框
+\definecolor{pteal}{RGB}{0,128,118}     % 青绿：第一跳无线 / 本系统
+\definecolor{pblue}{RGB}{43,116,185}    % 钴蓝：第二跳有线 / CUBIC
+\definecolor{pamber}{RGB}{217,119,24}   % 琥珀橙：微排空 / BBR / 队列
+\definecolor{pplum}{RGB}{123,78,158}    % 靛紫：ns-3 重放 / Vegas
+\definecolor{pcrimson}{RGB}{185,48,48}  % 深红：丢包 / 失真 / 传统方法
+\definecolor{pslate}{RGB}{90,98,108}    % 岩灰：NewReno / 辅助标注
+
+\newcommand{\sys}{\textsc{DecoupleTrace}}
+\newcommand{\cmark}{\textcolor{pteal}{\ding{51}}}
+\newcommand{\xmark}{\textcolor{pcrimson}{\ding{55}}}
+\newcommand{\pmark}{\textcolor{pamber}{\textbf{$\triangle$}}}
+
+% ---- 统一 TikZ 与 PGFPlots 样式 ----
+\tikzset{
+  >={Stealth[length=4.2pt,width=3pt]},
+  blk/.style={draw=#1!80!black,fill=#1!7,rounded corners=2pt,align=center,inner sep=4pt,font=\footnotesize,minimum height=6mm},
+  blk/.default=pslate,
+  hdr/.style={draw=#1!85!black,fill=#1!14,rounded corners=2pt,align=center,inner sep=3.5pt,font=\footnotesize\bfseries},
+  hdr/.default=pnavy,
+  arr/.style={->,thick,draw=#1},
+  arr/.default=black!75,
+  darr/.style={->,thick,dashed,draw=#1},
+  darr/.default=black!55,
+  lbl/.style={font=\scriptsize,text=black!75,align=center},
+  tag/.style={draw=#1!80!black,fill=#1!12,rounded corners=1.5pt,inner sep=1.5pt,font=\tiny\sffamily\bfseries,text=#1!85!black},
+  tag/.default=pteal,
+}
+
+\pgfplotsset{
+  measplot/.style={
+    font=\footnotesize,
+    grid=major,
+    grid style={gray!20},
+    tick label style={font=\scriptsize},
+    label style={font=\footnotesize},
+    legend style={font=\scriptsize,draw=gray!35,fill=white,fill opacity=0.92,text opacity=1},
+    legend cell align=left,
+  }
+}
+
+% ---- 超链接 ----
+\usepackage[colorlinks,linkcolor=pnavy,citecolor=pnavy,urlcolor=pblue,
+  pdftitle={DecoupleTrace：面向无线移动与全双工有线混合链路的解耦两跳网络轨迹采集与联合仿真框架},
+  pdfauthor={Author}]{hyperref}
+
+% ---- 中文图表、算法与定理名称 ----
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\renewcommand{\abstractname}{摘要}
+\renewcommand{\appendixname}{附录}
+\renewcommand{\IEEEkeywordsname}{关键词}
+\renewcommand{\refname}{参考文献}
+
+\floatname{algorithm}{算法}
+\renewcommand{\algorithmicrequire}{\textbf{输入：}}
+\renewcommand{\algorithmicensure}{\textbf{输出：}}
+\algrenewcommand\algorithmicif{\textbf{若}}
+\algrenewcommand\algorithmicthen{\textbf{则}}
+\algrenewcommand\algorithmicelse{\textbf{否则}}
+\algrenewcommand\algorithmicend{\textbf{结束}}
+\algrenewcommand\algorithmicfor{\textbf{对于}}
+\algrenewcommand\algorithmicdo{\textbf{执行}}
+\algrenewcommand\algorithmicwhile{\textbf{当}}
+\algrenewcommand\algorithmicreturn{\textbf{返回}}
+
+\setlist{itemsep=1.5pt,topsep=3pt,leftmargin=*}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\bottomfraction}{0.82}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.82}
+\renewcommand{\dbltopfraction}{0.92}
+\renewcommand{\dblfloatpagefraction}{0.82}
+
+% ---- 标准定理环境 ----
+\newtheorem{definition}{定义}
+\newtheorem{proposition}{命题}
+\newtheorem{lemma}{引理}
+\newtheorem{remark}{注}
+
+\begin{document}
+
+\title{\sys{}：面向无线移动与全双工有线混合链路的解耦两跳网络轨迹采集与联合仿真框架}
+
+% TODO: 替换为实际作者、单位与基金致谢
+\author{第一作者，第二作者%
+\thanks{本文初稿为中文版本，后续将翻译为英文。系统源码与双轨数据集规范位于项目 \texttt{tool/} 与 \texttt{datasets/} 目录。}}
+
+\markboth{技术论文初稿（中文版）}%
+{\sys{}：面向无线移动与全双工有线混合链路的解耦两跳网络轨迹采集与联合仿真框架}
+
+\maketitle
+
+\begin{abstract}
+真实网络轨迹驱动仿真（trace-driven simulation）是评估传输层协议与拥塞控制算法（CCA）的关键基础设施。然而，现有同类网络轨迹采集工具在面对「无线接入 + 有线回程」混合链路时存在五类突出缺陷：（1）\textbf{无法模拟上下行不对称}，多采用单向录制或假设上下行时延与队列对称；（2）\textbf{无法模拟单包级时延波动与非拥塞丢包}，多采用恒定传播时延或粗粒度平均速率，难以刻画同毫秒微卡顿与物理随机丢包；（3）\textbf{无法无干扰采集无线移动轨迹（wireless trace）}，面对 Wi-Fi/蜂窝链路直接双向饱和打流既诱发半双工 CSMA/CA 自干扰，又缺失 RSSI/RSRP/RSRQ/SINR 与多人空口忙占率等物理层状态；（4）\textbf{两跳紧耦合且缺乏异构 AP 队列与漫游语义}，无法跨有线回程复用，也无法区分漫游暂存、软切换与跨网硬切换清队；（5）\textbf{时钟漂移与自致缓冲膨胀混叠}，直接重放易造成「双重排队」与丢包误判。为此，本文设计并实现了跨平台解耦两跳网络轨迹采集与 ns-3 联合仿真工具 \sys{}。新工具将端到端路径解耦为第一跳「纯无线移动轨迹」（14 列零干扰空口状态）与第二跳「全双工有线逐槽位轨迹」（8 列独立上下行纯数字槽位），以 $O(M+N)$ 采集代价支撑 $M \times N$ 物理级联合仿真；并基于零外部依赖 Rust 双线程纳秒级探测引擎，提出下包络线性时钟漂移消除、25\,ms 滑窗驻留排队剥离、同毫秒多批次单包波动量化、基于队列占用比的非拥塞丢包槽位（\texttt{delay=-1}）分离以及多源融合无线空口忙占率与异构 AP 队列/漫游事件建模。微基准与标准 TCP 协议（NewReno、CUBIC、BBR、Vegas）的 $M \times N$ 联合仿真表明，\sys{} 在 $\pm 2$\,ms/s 时钟漂移下将基础时延误差控制在 0.5\,ms 以内、精确分离非拥塞与溢出丢包，无线采集模式主动探测流量较饱和打流降低 99.6\% 以上，并能高保真复现上下行不对称、单包波动及异构回程与无线漫游的交互效应。
+\end{abstract}
+
+\begin{IEEEkeywords}
+网络测量，解耦两跳仿真，轨迹采集与合成，无线移动网络，时钟漂移消除，ns-3 联合仿真
+\end{IEEEkeywords}
+
+\input{sections/01_intro}
+\input{sections/02_motivation}
+\input{sections/03_architecture}
+\input{sections/04_algorithms}
+\input{sections/05_implementation}
+\input{sections/06_evaluation}
+\input{sections/07_related}
+\input{sections/08_conclusion}
+
+\bibliographystyle{IEEEtran}
+\bibliography{bib/refs}
+
+\end{document}

@@ -1,0 +1,92 @@
+\section{系统实现与 ns-3 两跳重放引擎}\label{sec:impl}
+
+本节介绍 \sys{} 的跨平台工程实现细节（图~\ref{fig:impl_stack}），涵盖零依赖 Rust 双线程探测核心、Flutter 3-Tab 可视化工作台以及 ns-3 原生两跳物理重放引擎。
+
+\begin{figure*}[!t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[node distance=4.5mm and 5.5mm]
+  % Left: Cross-platform Client
+  \node[hdr=pteal,minimum width=5.6cm] (c_top) {Flutter 3-Tab 跨平台工作台（Android / macOS / Win / Linux）};
+  \node[blk=pteal,below=2.5mm of c_top,minimum width=5.6cm,align=left] (c_ui) {%
+    {\scriptsize \textbf{Tab 0 实时遥测}：4 维 KPI + 实时波形 + 一键物理打标}\\
+    {\scriptsize \textbf{Tab 1 合成预览}：自动识别 wireless/wired + 6 维体检卡}\\
+    {\scriptsize \textbf{Tab 2 设置管理}：Server/鉴权 + 网卡绑定 + 场景预设}
+  };
+  \node[blk=pamber,below=2.5mm of c_ui,minimum width=2.65cm,xshift=-1.48cm] (c_kt) {Android 原生通道\\{\tiny WifiManager / QBSS}\\{\tiny TelephonyManager}};
+  \node[blk=pnavy,right=2.5mm of c_kt,minimum width=2.7cm] (c_ffi) {C-FFI 动态库桥\\{\tiny \texttt{libtrace\_core.so/.dylib}}\\{\tiny JSON 遥测轮询}};
+
+  % Rust Core dual threads
+  \node[blk=pblue,below=2.8mm of c_kt.south west,anchor=north west,minimum width=5.6cm,minimum height=11.5mm] (r_core) {};
+  \node[lbl,anchor=north west,font=\scriptsize\bfseries,text=pblue!85!black] at ([xshift=2pt,yshift=-1pt]r_core.north west) {Rust \texttt{trace\_core} 双线程无锁并发引擎（零外部依赖）};
+  \node[blk=pblue,minimum width=2.45cm,minimum height=5mm] (rx_t) at ([xshift=-1.35cm,yshift=-2.0mm]r_core.center) {\scriptsize 阻塞 RX 线程\\{\tiny 20\,ms 超时即刻中断唤醒}};
+  \node[blk=pplum,minimum width=2.45cm,minimum height=5mm] (tx_t) at ([xshift=1.35cm,yshift=-2.0mm]r_core.center) {\scriptsize 自旋对齐 TX 线程\\{\tiny $>250\mu$s 休眠 / $\le 250\mu$s 自旋}};
+
+  \draw[arr=pamber] (c_kt.north) -- ([xshift=-1.48cm]c_ui.south);
+  \draw[arr=pnavy,<->] (c_ffi.north) -- ([xshift=1.48cm]c_ui.south);
+  \draw[arr=pnavy,<->] (c_ffi.south) -- ([xshift=1.48cm]r_core.north);
+  \draw[arr=pblue,<->] (rx_t.east) -- node[above,font=\tiny] {Atomic} (tx_t.west);
+
+  % Right: ns-3 Two-Hop Engine
+  \node[hdr=pplum,right=10mm of c_top,minimum width=10.6cm] (ns_top) {ns-3 两跳联合仿真重放引擎（\texttt{tcp-wifi-bench.cc}）};
+  \node[blk=pslate,below=2.5mm of ns_top,minimum width=10.6cm,minimum height=36.5mm] (ns_box) {};
+
+  % Nodes inside ns-3
+  \node[blk=pteal,minimum width=2.0cm,minimum height=11mm] (n_sta) at ([xshift=-3.9cm,yshift=5.5mm]ns_box.center) {\textbf{Node 0: STA}\\{\tiny 移动终端}\\{\tiny 动态坐标 $d(\mathrm{RSSI})$}};
+  \node[blk=pamber,minimum width=2.3cm,minimum height=11mm] (n_ap) at ([xshift=-0.2cm,yshift=5.5mm]ns_box.center) {\textbf{Node 1: AP}\\{\tiny 动态 \texttt{FifoQueueDisc}}\\{\tiny 缩容 / 暂存 / 清队}};
+  \node[blk=pblue,minimum width=2.1cm,minimum height=11mm] (n_srv) at ([xshift=3.8cm,yshift=5.5mm]ns_box.center) {\textbf{Node 2: Server}\\{\tiny 标准 TCP 协议栈}\\{\tiny NewReno/CUBIC/BBR/Vegas}};
+
+  \draw[arr=pteal,<->] (n_sta.east) -- node[above,font=\tiny,text=pteal!85!black] {Hop 1: 802.11ax 半双工} node[below,font=\tiny,text=black!70] {MCS / A-MPDU / CSMA} (n_ap.west);
+  \draw[arr=pblue,<->] (n_ap.east) -- node[above,font=\tiny,text=pblue!85!black] {Hop 2: \texttt{MahimahiGate}} node[below,font=\tiny,text=black!70] {逐槽位 / 多批次 / \texttt{-1}丢包} (n_srv.west);
+
+  % Competing STAs & OBSS
+  \node[blk=pamber,minimum width=4.3cm,minimum height=8.5mm] (bg_sta) at ([xshift=-2.3cm,yshift=-11.5mm]ns_box.center) {\scriptsize 同 AP 背景竞争 STA + 邻区 OBSS AP\\{\tiny 由 \texttt{busy\_load} 动态调节发包速率与 \texttt{RxNoiseFigure}}};
+  \node[blk=pblue,minimum width=4.3cm,minimum height=8.5mm] (wired_gate) at ([xshift=2.6cm,yshift=-11.5mm]ns_box.center) {\scriptsize 有线门控队列与丢包注入\\{\tiny 由 \texttt{--wiredTrace} 驱动上下行独立槽位与动态队列}};
+
+  \draw[darr=pamber] (bg_sta.north) -- ++(0,3.2mm) -| ([xshift=-0.3cm]n_ap.south);
+  \draw[darr=pblue] (wired_gate.north) -- ++(0,3.2mm) -| ([xshift=1.8cm]n_ap.east);
+
+  % Bridge arrow from Rust/Server to ns-3
+  \draw[arr=pnavy,line width=1.1pt] (r_core.east) -- ++(4.5mm,0) |- node[pos=0.25,above,font=\tiny,rotate=90,text=pnavy] {CSV 双轨轨迹} (ns_box.west);
+\end{tikzpicture}%
+}
+\caption{\sys{} 软件分层并发模型与 ns-3 两跳联合仿真拓扑图。左侧展示 Flutter 工作台、Android 无线遥测与 Rust 双线程无锁探测核心；右侧展示 ns-3 中 Hop 1（802.11ax 半双工 + 背景争用 STA + 动态队列）与 Hop 2（全双工 \texttt{MahimahiGate}）的精确协同。}
+\label{fig:impl_stack}
+\end{figure*}
+
+\subsection{零依赖 Rust 探测核心与双线程定时模型}\label{subsec:rust_core}
+
+核心库 \texttt{trace\_core}（\texttt{tool/rust\_core/}）同时编译为静态/动态 C-FFI 库（\texttt{rlib/cdylib/staticlib}）以及独立命令行程序 \texttt{trace-server} 与 \texttt{trace-client}，不引入任何第三方 crate，Release 版单二进制体积仅 548--680\,KB，确保在受限沙箱与 Android NDK 交叉编译环境下零故障构建。
+
+在高吞吐有线探测中，常规异步事件循环或单线程轮询受操作系统 1\,ms--4\,ms 定时器粒度限制，极易产生突发成簇发包与时间戳抖动。为此，客户端与服务端均采用**独立阻塞 RX 线程 + 独立纳秒级自旋对齐 TX Pacer 线程**的双线程分离架构：
+\begin{itemize}
+  \item \textbf{阻塞 RX 线程}：在独立的克隆 UDP 套接字上以 20\,ms 短超时直接阻塞调用内核 \texttt{recv/recv\_from}，在网卡硬中断唤醒瞬间采集单调时钟 $t^{\mathrm{rx}}$，并通过无锁原子变量（\texttt{AtomicU64}）实时向 TX 线程同步最新对端时间戳 $t^{\mathrm{echo}}$ 与窗口吞吐字节数。
+  \item \textbf{混合休眠-自旋 TX Pacer 线程}：维护下一报文目标发送时刻 $t_{\mathrm{next}}$。当剩余等待时间 $\Delta t = t_{\mathrm{next}} - t_{\mathrm{now}} > 250\,\mu\mathrm{s}$ 时，调用 \texttt{thread::sleep}($\Delta t - 100\,\mu\mathrm{s}$) 释放 CPU；当 $\Delta t \le 250\,\mu\mathrm{s}$ 时切换为硬件提示自旋（\texttt{std::hint::spin\_loop()}），在极低 CPU 占用下将发包定时误差压缩至微秒量级，并设置单次突发上限（32 包）与 10\,ms 防追赶复位机制。
+\end{itemize}
+
+\subsection{跨平台 Flutter 3-Tab 工作台与 Android 无线遥测}\label{subsec:flutter_ui}
+
+上层交互界面基于 Flutter 实现，通过 Dart \texttt{dart:ffi} 直接调用 \texttt{libtrace\_core} 导出的 5 个 C-ABI 函数（\texttt{trace\_client\_start}、\texttt{trace\_client\_push\_note}、\texttt{trace\_client\_stop}、\texttt{trace\_client\_poll\_json} 与 \texttt{trace\_client\_upload\_csv}），提供统一的 3-Tab 跨平台工作流：
+\begin{enumerate}
+  \item \textbf{Tab 0 实时遥测}：展示上下行吞吐、实时 RTT、基准 RTT 四维 KPI 卡片与实时波形图，提供一键物理事件打标（如穿墙、进入电梯、切换 4G/5G），事件时间戳实时注入 Rust 会话上下文。
+  \item \textbf{Tab 1 合成预览与日志}：自动识别服务端返回的 \texttt{wireless}（14 列）与 \texttt{wired}（8 列）CSV 格式，渲染 6 维数据体检卡片、时间轴总览图与彩色语义徽章明细表；支持「先预览审核、再一键上传落盘」工作流。
+  \item \textbf{Tab 2 设置管理}：集中管理服务端地址、HMAC 鉴权密码、网卡 IP 绑定（支持强制绑定 Type-C RJ45 有线网卡）、采集模式切换（\texttt{wireless/wired}）及系统主题/中英文持久化配置。
+\end{enumerate}
+
+在 Android 真机端，\texttt{MainActivity.kt} 通过 Flutter \texttt{MethodChannel} 周期性调用 \texttt{WifiManager} 与 \texttt{TelephonyManager}，无需产生额外网络流量即可提取 Wi-Fi SSID/BSSID/频段/RSSI/上下行 PHY 速率、同信道 OBSS 邻区数、Android 11+ 的 802.11e QBSS Load IE（Element ID=11）以及 4G LTE / 5G NR 的 PCI/RSRP/RSRQ/SINR，组装为结构化 \texttt{RADIO\_SAMPLE} 事件注入探测会话。
+
+\subsection{ns-3 两跳联合仿真重放引擎}\label{subsec:ns3_replay}
+
+在仿真侧，\texttt{tcp-wifi-bench.cc} 构造了三节点两跳物理拓扑（Node 0 手机 STA $\leftrightarrow$ Node 1 路由器 AP $\leftrightarrow$ Node 2 公网 Server），通过命令行参数 \texttt{--wirelessTrace} 与 \texttt{--wiredTrace} 独立加载双轨轨迹：
+
+\begin{itemize}
+  \item \textbf{第一跳无线物理参数实时驱动}：依据每条无线轨迹行的实测 $\mathrm{RSSI}$ 与 $\mathrm{SINR}$，动态更新 STA 在 802.11ax 对数距离路径损耗模型中的三维坐标 $d$（米）与物理层接收噪声系数 $F_{\mathrm{rx}}$（dB）：
+  \begin{align}
+    d &= \mathrm{clip}\!\left(10^{\max(0,\, (-30.6777 - \mathrm{RSSI}_{\mathrm{eff}})/30)},\; 1,\; 85\right), \label{eq:ns3_dist} \\
+    F_{\mathrm{rx}} &= 7.0 + \mathrm{clip}\!\bigl((\mathrm{RSSI} - \mathrm{SINR}) + 92.0,\; 0,\; 25.0\bigr), \label{eq:ns3_nf}
+  \end{align}
+  其中 $\mathrm{RSSI}_{\mathrm{eff}} = \mathrm{clip}(\mathrm{RSSI}, -92, -35)$\,dBm，从而在 ns-3 原生 802.11ax PHY/MAC 中自然驱动自适应 MCS 升降档、A-MPDU 聚合与帧错误率变化。
+  \item \textbf{多用户空口竞争重放}：根据 \texttt{busy\_load} 动态调节挂载于同一 AP 的背景竞争 STA 流量速率（$R_{\mathrm{bg,each}} = \max(0.1,\, 180\,\rho_{\mathrm{bg}} / N_{\mathrm{bg}})$\,Mbps）以及同信道邻区 OBSS AP 流量速率，复现真实的 CSMA/CA 退避与隐藏节点争用。
+  \item \textbf{异构 AP 队列缩放与漫游交接}：在每条切换事件发生时刻，若 \texttt{event} 包含 \texttt{HARD\_}（跨网硬切换），引擎立即排空 AP 与 STA 的 \texttt{FifoQueueDisc} 队列模拟断链丢包；若包含 \texttt{HOLD}（同网漫游/软切换），先将 STA 短暂置于边缘低电平（$-90$\,dBm）维持 35\,ms 暂存窗口后再切至新 RSSI；同时依据 \texttt{ap\_queue\_pkts} 实时调整 AP 下行与 STA 上行队列容量上限。
+  \item \textbf{第二跳全双工有线逐槽位重放}：当指定 \texttt{--wiredTrace} 时，在 AP 与 Server 间的点对点回程链路上挂载双向 \texttt{MahimahiGate}，严格按毫秒槽位发放 1500\,B 发包许可，执行同毫秒多批次异构传播时延、\texttt{delay=-1} 精确丢包注入与动态缓冲区上限调节。
+\end{itemize}

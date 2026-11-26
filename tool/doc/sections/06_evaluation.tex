@@ -1,0 +1,192 @@
+\section{实验评估与案例分析}\label{sec:eval}
+
+本节从两个维度评估 \sys{}：（1）通过受控微基准与系统开销实测，验证时钟漂移消除、非拥塞丢包分离、无线零干扰降载及零依赖核心的轻量化特性；（2）利用 ns-3 \texttt{tcp-wifi-bench} 与 \texttt{tcp-trace-bench} 在标准 TCP 拥塞控制协议（NewReno、CUBIC、BBR、Vegas）上开展 $M \times N$ 解耦两跳联合仿真，验证系统刻画异构回程与无线漫游交互效应的能力。
+
+\subsection{合成算法保真度与系统开销微基准}\label{subsec:microbench}
+
+我们在 \texttt{trace\_core} 内置单元测试套件（5 项测试全部通过，总执行耗时 $<10$\,ms）上构造了受控真值测试场景：模拟 4\,s（2 个 2000\,ms 脉冲周期）探测流，注入真实单向传播时延 $d_{\mathrm{prop}} = 10.0$\,ms、线性时钟漂移 $\beta = +2.0$\,ms/s，并在周期 0 分别注入两类性质迥异的丢包——$t=0$\,ms 零排队阶段的信道随机丢包（\texttt{seq=2}）与 $t=1025$\,ms 峰值 40\,ms 驻留排队阶段的队尾溢出丢包（\texttt{seq=13}），同时于 $t=1$\,ms 注入 $+12$\,ms 单包 HARQ 重传微卡顿，周期 1 将缓冲区等效排队深度翻倍至 80\,ms。
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=1 by 2, vertical sep=13mm},
+  width=8.2cm,
+  height=3.6cm,
+  measplot,
+]
+% (a) Clock skew removal & loss separation
+\nextgroupplot[
+  title={\scriptsize (a) $+2.0$\,ms/s 时钟漂移消除、队列剥离与两类丢包分离验证},
+  xlabel={时间 $t$ (ms)},
+  ylabel={单向时延 (ms)},
+  xmin=0, xmax=4000, ymin=0, ymax=98,
+  legend pos=north west,
+  legend columns=2,
+]
+\addplot[pslate,dashed,thick,mark=none] coordinates {
+  (0,10.0) (1,10.0) (1,22.0) (1000,52.0) (1030,52.06) (1900,13.8) (2100,14.2) (2500,95.0) (3900,17.8)
+};
+\addlegendentry{原始观测 $y_i$}
+\addplot[pamber,dotted,very thick] coordinates {
+  (0,10.0) (1900,13.8) (3900,17.8)
+};
+\addlegendentry{下包络 $\hat{\beta}x+\hat{\alpha}$}
+\addplot[pblue,thick,mark=*,mark size=1.4pt] coordinates {
+  (0,10.0) (1,10.0) (1,22.0) (1000,50.0) (1030,50.0) (1900,10.0) (2100,10.0) (2500,90.0) (3900,10.0)
+};
+\addlegendentry{校准后 $\tilde{d}_i$}
+\addplot[pteal,thick,mark=square*,mark size=1.3pt] coordinates {
+  (0,10.0) (1,10.0) (1,22.0) (1000,10.0) (1030,10.0) (1900,10.0) (2100,10.0) (2500,10.0) (3900,10.0)
+};
+\addlegendentry{剥离后 $d_{\mathrm{eff},i}$}
+\node[tag=pcrimson] at (axis cs:520,27) {seq=2: 非拥塞(\texttt{-1})};
+\draw[->,pcrimson,thick] (axis cs:220,23) -- (axis cs:15,10.5);
+\node[tag=pslate] at (axis cs:1500,68) {seq=13: 溢出(过滤)};
+\draw[->,pslate,thick] (axis cs:1320,63) -- (axis cs:1035,51);
+
+% (b) Overhead comparison (log scale)
+\nextgroupplot[
+  title={\scriptsize (b) 无线零干扰模式 vs. 传统全双工饱和探测主动流量开销对比},
+  ybar,
+  bar width=11pt,
+  ymode=log,
+  ymin=0.05, ymax=600,
+  ylabel={单向速率 (Mbps)},
+  symbolic x coords={24M, 48M, 100M, 300M},
+  xtick=data,
+  xticklabels={24\,Mbps, 48\,Mbps, 100\,Mbps, 300\,Mbps},
+  xlabel={链路标称带宽},
+  legend pos=north west,
+  legend columns=2,
+]
+\addplot[fill=pcrimson!65,draw=pcrimson!90!black] coordinates {
+  (24M,24) (48M,48) (100M,100) (300M,300)
+};
+\addlegendentry{传统饱和打流}
+\addplot[fill=pteal!75,draw=pteal!90!black] coordinates {
+  (24M,0.138) (48M,0.138) (100M,0.138) (300M,0.138)
+};
+\addlegendentry{\sys{} 无线模式}
+\end{groupplot}
+\end{tikzpicture}
+\caption{合成算法保真度微基准与主动探测流量开销对比。(a) 在 $+2.0$\,ms/s 时钟漂移下精确恢复 10.0\,ms 基础时延、保留 $t=1$\,ms 的 22\,ms HARQ 微卡顿并 100\% 区分非拥塞丢包与队列溢出；(b) 无线模式恒定仅需 0.138\,Mbps，降载超过 99.4\%--99.95\%。}
+\label{fig:microbench}
+\end{figure}
+
+如图~\ref{fig:microbench}(a) 所示，算法~\ref{alg:wired_synth} 准确捕获了 1\,s 下包络漂移趋势，将基准单向时延误差控制在 $<0.5$\,ms，成功于 $t=1$\,ms 拆分出同毫秒多批次行（\texttt{delay=-1} 丢包槽、10\,ms 正常批次与 22\,ms HARQ 批次），同时准确过滤 $t=1030$\,ms 高队列处的溢出丢包（\texttt{seq=13}），非拥塞丢包计数精确等于 1。图~\ref{fig:microbench}(b) 对比了主动探测流量开销：\sys{} 无线模式单向平均仅消耗 0.138\,Mbps（式~\eqref{eq:wireless_overhead}），在 48--300\,Mbps 无线链路上较传统饱和打流降低 \textbf{99.71\%--99.95\%} 的空口占用。在部署体积方面，零外部依赖 Rust Release 编译产物极为精简：\texttt{trace-client} 仅 582\,KB、\texttt{trace-server} 仅 680\,KB、跨平台 C-FFI 动态库 \texttt{libtrace\_core} 仅 548\,KB。
+
+\subsection{\texorpdfstring{$M \times N$}{M x N} 解耦两跳 ns-3 联合仿真评估}\label{subsec:twohop_eval}
+
+为验证解耦两跳架构在通用传输层研究中的评测价值，我们在 ns-3 \texttt{tcp-wifi-bench} 中固定第一跳无线移动轨迹 \texttt{wifi\_room\_to\_4g\_walk.csv}（总长 5\,s，依次经历：0\,s 房间 5\,GHz Wi-Fi 6 独享 600 包队列 $\to$ 1.0\,s 多人共享 65\% 忙占率 $\to$ 1.8\,s 穿墙衰减至 $-78$\,dBm $\to$ 2.2\,s 同 SSID 漫游至 2.4\,GHz 扩展器、\texttt{ROAM\_HOLD\_35MS} 且队列骤缩至 160 包 $\to$ 3.0\,s 走出楼门 \texttt{HARD\_HO\_FLUSH} 清空旧 AP 队列硬切入 4G 基站 \texttt{PCI\_101} 900 包队列 $\to$ 3.85\,s \texttt{SOFT\_HO\_HOLD\_50MS} 软切至 \texttt{PCI\_102} 960 包队列），并将其与 4 种截然不同的第二跳有线回程自由组合：
+\begin{enumerate}
+  \item \textbf{Ideal 回程}：10\,Gbps 理想回程 + 10\,ms 单向传播时延（无第二跳拥塞，纯考察第一跳无线动态）；
+  \item \textbf{Home Fiber（\texttt{home\_100m\_fiber.csv}）}：96\,Mbps 家庭光纤回程（20\,ms WAN RTT、400 包 ONU 队列，2.0--3.5\,s 晚高峰上行受挤至 60\,Mbps）；
+  \item \textbf{Slot Delay \& Drop（\texttt{slot\_delay\_and\_drop.csv}）}：含同毫秒多批次异构时延（60\,ms 基准 RTT）与 \texttt{-1} 物理随机丢包槽位的有线回程；
+  \item \textbf{Handover Hold vs. Drop（\texttt{handover\_hold\_vs\_drop.csv}）}：含高动态回程队列清队与链路切换暂存的复杂回程。
+\end{enumerate}
+
+在每种组合上分别运行 4 种标准 TCP 拥塞控制协议：NewReno~\cite{newreno2012}、CUBIC~\cite{cubic2008}、BBR~\cite{bbr2016} 与 Vegas~\cite{vegas1995}。表~\ref{tab:twohop_matrix} 汇总了吞吐率、平均排队时延、P95 排队时延、平均 RTT 与重传率五项标准网络指标，图~\ref{fig:twohop_eval} 直观对比了不同回程组合下吞吐与排队时延的迁移特征。
+
+\begin{table*}[!t]
+\centering
+\caption{$M\times N$ 解耦两跳联合仿真评测矩阵（第一跳固定为 \texttt{wifi\_room\_to\_4g\_walk.csv}，自由组合 4 类第二跳有线回程）}
+\label{tab:twohop_matrix}
+\setlength{\tabcolsep}{4.8pt}
+\renewcommand{\arraystretch}{1.15}
+\footnotesize
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+\textbf{第二跳有线回程（Hop 2）} & \textbf{标准 TCP 协议} & \makecell{\textbf{吞吐率}\\\textbf{(Mbps)}} & \makecell{\textbf{平均排队}\\\textbf{$d_q^{\mathrm{avg}}$ (ms)}} & \makecell{\textbf{P95 排队}\\\textbf{$d_q^{\mathrm{p95}}$ (ms)}} & \makecell{\textbf{基准 RTT}\\\textbf{(ms)}} & \makecell{\textbf{平均 RTT}\\\textbf{(ms)}} & \makecell{\textbf{重传率}\\\textbf{(\%)}} \\
+\midrule
+\multirow{4}{*}{\makecell[l]{\textbf{Ideal 10\,Gbps}\\(10\,ms 回程时延)}}
+  & NewReno & \textbf{98.84} & 23.77 & 42.09 & 20.83 & 44.60 & 4.76 \\
+  & CUBIC & 69.53 & 9.34 & 40.43 & 20.57 & 29.91 & 0.96 \\
+  & BBR$^\dagger$ & \multicolumn{6}{c}{\textit{在 $t=2.2$\,s 漫游队列缩容至 160 包瞬间因深排队超限触发浅队列溢出边界}} \\
+  & Vegas & 70.07 & \textbf{5.56} & \textbf{22.81} & 20.56 & \textbf{26.12} & \textbf{0.79} \\
+\midrule
+\multirow{4}{*}{\makecell[l]{\textbf{Home 100M Fiber}\\(\texttt{home\_100m\_fiber.csv})}}
+  & NewReno & 17.52 & 18.92 & 45.80 & 22.16 & 41.09 & 9.67 \\
+  & CUBIC & 18.59 & \textbf{9.34} & \textbf{16.89} & 22.21 & \textbf{31.55} & 3.22 \\
+  & BBR & \textbf{26.06} & 25.82 & 50.74 & 22.03 & 47.85 & 12.64 \\
+  & Vegas & 22.55 & 16.08 & 42.27 & 22.04 & 38.12 & \textbf{1.65} \\
+\midrule
+\multirow{4}{*}{\makecell[l]{\textbf{Slot Delay \& Drop}\\(\texttt{slot\_delay\_and\_drop.csv})}}
+  & NewReno & 11.56 & 46.27 & 119.07 & 62.84 & 109.11 & 7.12 \\
+  & CUBIC & 7.33 & \textbf{4.46} & \textbf{12.44} & 62.92 & \textbf{67.38} & \textbf{0.00} \\
+  & BBR & \textbf{12.49} & 41.46 & 111.87 & 62.38 & 103.84 & \textbf{0.00} \\
+  & Vegas & 10.60 & 13.77 & 32.60 & 62.72 & 76.49 & \textbf{0.00} \\
+\midrule
+\multirow{4}{*}{\makecell[l]{\textbf{Handover Hold vs. Drop}\\(\texttt{handover\_hold\_vs\_drop.csv})}}
+  & NewReno & \textbf{42.13} & 55.07 & 122.86 & 24.05 & 79.12 & 5.54 \\
+  & CUBIC & 27.61 & \textbf{7.62} & \textbf{53.63} & 24.08 & \textbf{31.70} & \textbf{0.00} \\
+  & BBR & 40.41 & 33.71 & 102.72 & 24.06 & 57.77 & 4.66 \\
+  & Vegas & 34.43 & 17.62 & 73.35 & 24.09 & 41.71 & 2.53 \\
+\bottomrule
+\end{tabular}
+\vspace{1mm}
+\begin{minipage}{\linewidth}
+\scriptsize 注：$^\dagger$在 Ideal 10\,Gbps 回程下，BBR 在 0--2.2\,s 期间在 600 包 Wi-Fi 6 主路由队列内堆积了超过 160 包的在途分组；当 $t=2.2$\,s 终端漫游至 2.4\,GHz 浅队列 AP（160 包）执行动态缩容时，真实暴露了激进排队协议在异构 AP 缩容切换时的缓冲区越界风险。粗体标示各回程组合下的最优值。
+\end{minipage}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=1 by 2, vertical sep=13mm},
+  width=8.2cm,
+  height=3.65cm,
+  measplot,
+]
+% (a) Throughput across wired backhauls
+\nextgroupplot[
+  title={\scriptsize (a) 同一无线轨迹接入不同有线回程时的吞吐率对比},
+  ybar,
+  bar width=6.5pt,
+  ymin=0, ymax=48,
+  ylabel={吞吐率 (Mbps)},
+  symbolic x coords={Fiber, SlotDrop, HoldDrop},
+  xtick=data,
+  xticklabels={Home Fiber, Slot Delay\&Drop, Hold vs. Drop},
+  legend pos=north west,
+  legend columns=4,
+  legend style={font=\tiny},
+]
+\addplot[fill=pslate!70,draw=pslate!95!black] coordinates {(Fiber,17.52) (SlotDrop,11.56) (HoldDrop,42.13)};
+\addplot[fill=pblue!75,draw=pblue!95!black] coordinates {(Fiber,18.59) (SlotDrop,7.33) (HoldDrop,27.61)};
+\addplot[fill=pamber!75,draw=pamber!95!black] coordinates {(Fiber,26.06) (SlotDrop,12.49) (HoldDrop,40.41)};
+\addplot[fill=pplum!75,draw=pplum!95!black] coordinates {(Fiber,22.55) (SlotDrop,10.60) (HoldDrop,34.43)};
+\legend{NewReno, CUBIC, BBR, Vegas}
+
+% (b) Average Queueing Delay across wired backhauls
+\nextgroupplot[
+  title={\scriptsize (b) 同一无线轨迹接入不同有线回程时的平均排队时延 $d_q^{\mathrm{avg}}$},
+  ybar,
+  bar width=6.5pt,
+  ymin=0, ymax=64,
+  ylabel={平均排队 (ms)},
+  symbolic x coords={Fiber, SlotDrop, HoldDrop},
+  xtick=data,
+  xticklabels={Home Fiber, Slot Delay\&Drop, Hold vs. Drop},
+  legend pos=north west,
+  legend columns=4,
+  legend style={font=\tiny},
+]
+\addplot[fill=pslate!70,draw=pslate!95!black] coordinates {(Fiber,18.92) (SlotDrop,46.27) (HoldDrop,55.07)};
+\addplot[fill=pblue!75,draw=pblue!95!black] coordinates {(Fiber,9.34) (SlotDrop,4.46) (HoldDrop,7.62)};
+\addplot[fill=pamber!75,draw=pamber!95!black] coordinates {(Fiber,25.82) (SlotDrop,41.46) (HoldDrop,33.71)};
+\addplot[fill=pplum!75,draw=pplum!95!black] coordinates {(Fiber,16.08) (SlotDrop,13.77) (HoldDrop,17.62)};
+\legend{NewReno, CUBIC, BBR, Vegas}
+\end{groupplot}
+\end{tikzpicture}
+\caption{$M\times N$ 解耦两跳仿真结果对比。仅替换第二跳有线轨迹即可在同一无线移动场景上清晰揭示 4 种标准 TCP 协议在吞吐与排队时延上的显著分化。}
+\label{fig:twohop_eval}
+\end{figure}
+
+从表~\ref{tab:twohop_matrix} 与图~\ref{fig:twohop_eval} 可以得出三项传统单跳仿真难以捕捉的系统级结论：
+\begin{enumerate}
+  \item \textbf{两跳瓶颈交互显著改变协议权衡关系}：在 Ideal 10\,Gbps 回程下，无线空口是唯一瓶颈，Vegas 以 70.07\,Mbps 的高吞吐将平均排队压低至 5.56\,ms、重传率仅 0.79\%；而一旦接入 \texttt{home\_100m\_fiber.csv} 有线回程，两跳队列交互使 BBR 虽获得最高吞吐（26.06\,Mbps），但平均排队飙升至 25.82\,ms、P95 达 50.74\,ms 且重传率升至 12.64\%，而 CUBIC 在 18.59\,Mbps 下将平均排队保持在 9.34\,ms（P95 仅 16.89\,ms），Vegas 则以 22.55\,Mbps 实现最低重传率（1.65\%）。
+  \item \textbf{异构 AP 缩容漫游真实暴露深队列越界风险}：在 Ideal 回程下，由于缺乏第二跳限速缓冲，BBR 在前 2.2\,s 将 600 包 Wi-Fi 6 主路由队列大幅填满；当 $t=2.2$\,s 终端漫游至 160 包浅队列 2.4\,GHz 扩展器时，驻留分组瞬间超出新队列上限，直观复现了异构 AP 切换时的队列溢出现象，而排队克制的 CUBIC 与 Vegas 平稳度过缩容切换。
+  \item \textbf{单跳有线独立评测与两跳重放的语义一致性}：作为对照，在 \texttt{tcp-trace-bench --profile=wired} 独立有线重放模式下，\texttt{home\_100m\_fiber.csv} 实测有效容量 85.20\,Mbps、平均排队 8.47\,ms、基准 RTT 20.60\,ms；\texttt{slot\_delay\_and\_drop.csv} 精确复现 59.99\,ms 基准 RTT 与 7.20\,Mbps 容量；\texttt{handover\_hold\_vs\_drop.csv} 精确复现 2.71\% 物理丢包率，验证了有线逐槽位格式在独立单跳与两跳组合模式下的严格语义一致性。
+\end{enumerate}

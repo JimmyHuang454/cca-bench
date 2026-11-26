@@ -1,0 +1,147 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pslate}{RGB}{88,98,110}
+
+\tikzset{
+  >={Stealth[length=5pt,width=3.5pt]},
+  axis/.style={->,line width=0.9pt,draw=pslate!90},
+  gridline/.style={draw=pslate!18,line width=0.45pt},
+  callout/.style={draw=#1!85!black,fill=#1!8,rounded corners=3pt,line width=0.7pt,align=left,font=\tiny,inner sep=3.5pt},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\scriptsize]
+
+  % ====================================================================
+  % Panel (a): 稳定网 180s 多轮 SNTP 预标定偏移与晶振频偏
+  % ====================================================================
+  \node[font=\footnotesize\bfseries,text=pnavy] at (3.45, 4.55) {(a) 阶段零：稳定网 180\,s 多轮 SNTP 联合标定偏移与晶振频偏};
+
+  % 网格线 (y: 120, 122, 124, 126 ms; x: 0..180 s)
+  % x = 0.70 + (t/180)*5.20 ; y = 0.80 + (val - 119.5)/7.0 * 3.00
+  \foreach \val/\yy in {120/1.014, 122/1.871, 124/2.729, 126/3.586} {
+    \draw[gridline] (0.70, \yy) -- (6.10, \yy);
+    \draw[pslate!90] (0.64, \yy) -- (0.70, \yy);
+    \node[left,font=\tiny,text=pslate] at (0.62, \yy) {\val};
+  }
+  \foreach \t/\xx in {0/0.70, 30/1.567, 60/2.433, 90/3.30, 120/4.167, 150/5.033, 180/5.90} {
+    \draw[gridline] (\xx, 0.80) -- (\xx, 4.00);
+    \draw[pslate!90] (\xx, 0.74) -- (\xx, 0.80);
+    \node[below,font=\tiny,text=pslate] at (\xx, 0.72) {\t};
+  }
+
+  % 坐标轴
+  \draw[axis] (0.70, 0.80) -- (6.28, 0.80);
+  \draw[axis] (0.70, 0.80) -- (0.70, 4.15);
+  \node[font=\tiny,text=pslate] at (3.45, 0.30) {稳定网预标定单调时钟耗时 $m$（s）};
+  \node[rotate=90,font=\tiny,text=pslate] at (-0.08, 2.45) {实测时钟偏移 $\hat{\delta}_k$（ms）};
+
+  % 被剔除的高 RTT 抖动 SNTP 样本（灰色空心/半透明点）
+  \foreach \x/\y in {
+    0.70/1.24, 0.70/1.40, 0.70/0.89,
+    1.567/1.68, 1.567/1.82, 1.567/1.26,
+    2.433/2.05, 2.433/2.26, 2.433/1.64,
+    3.30/2.48, 3.30/2.66, 3.30/2.02,
+    4.167/2.84, 4.167/3.03, 4.167/2.40,
+    5.033/3.27, 5.033/3.44, 5.033/2.77,
+    5.90/3.62, 5.90/3.80, 5.90/3.18} {
+    \fill[pslate!45] (\x, \y) circle (1.25pt);
+  }
+
+  % 鲁棒线性拟合线: (0, 120.00) -> (180, 125.41)
+  % y(120.00) = 1.014, y(125.41) = 3.333
+  \draw[pblue,line width=1.6pt] (0.70, 1.014) -- (5.90, 3.333);
+
+  % 7 轮最小 RTT 锚点（橙色实心圆）
+  % (0,120.00)->1.014, (30,120.95)->1.421, (60,121.82)->1.794, (90,122.71)->2.176,
+  % (120,123.58)->2.549, (150,124.52)->2.951, (180,125.41)->3.333
+  \foreach \x/\y in {
+    0.70/1.014, 1.567/1.421, 2.433/1.794, 3.30/2.176,
+    4.167/2.549, 5.033/2.951, 5.90/3.333} {
+    \fill[pamber] (\x, \y) circle (2.3pt);
+    \draw[pamber!70!black,line width=0.55pt] (\x, \y) circle (2.3pt);
+  }
+
+  % 左上角拟合结果标注框（避开拟合斜线及所有散点）
+  \node[callout=pblue,anchor=north west] (fitbox) at (0.82, 4.08) {
+    \textbf{鲁棒线性回归（7 轮最小 RTT）}\\
+    频偏 $\hat{\beta}_{\mathrm{client}} = +29.92\,\mathrm{ppm}$\\
+    偏移 $\hat{\delta}_{\mathrm{ref}} = +125.41\,\mathrm{ms}$
+  };
+  \draw[->,pblue!85!black,line width=0.75pt] (2.85, 3.10) -- (3.24, 2.26);
+
+  % 右下角图例
+  \node[draw=pslate!45,fill=white,rounded corners=2.5pt,inner sep=3pt,anchor=south east,font=\tiny] at (6.08, 0.90) {
+    \begin{tabular}{@{}cl@{}}
+      \tikz{\fill[pamber] (0,0) circle (2pt);} & 每轮最小 RTT 锚点 \\
+      \tikz{\fill[pslate!50] (0,0) circle (1.4pt);} & 剔除的高抖动 SNTP 包 \\
+      \tikz{\draw[pblue,line width=1.4pt] (0,0) -- (0.32,0);} & 线性补偿曲线 $\hat{\delta}(m)$
+    \end{tabular}
+  };
+
+  % ====================================================================
+  % Panel (b): 切网等待 10 分钟（600s）后的时钟误差与 OWD 实测对比
+  % ====================================================================
+  \node[font=\footnotesize\bfseries,text=pnavy] at (11.25, 4.55) {(b) 切网等待 10 分钟后的时钟漂移误差对比};
+
+  % x = 8.20 + (dt/600)*5.50 ; y = 0.80 + (err/20.0)*3.00
+  \foreach \err/\yy in {0/0.80, 5/1.55, 10/2.30, 15/3.05, 20/3.80} {
+    \draw[gridline] (8.20, \yy) -- (13.95, \yy);
+    \draw[pslate!90] (8.14, \yy) -- (8.20, \yy);
+    \node[left,font=\tiny,text=pslate] at (8.12, \yy) {\err};
+  }
+  \foreach \dt/\xx in {0/8.20, 150/9.575, 300/10.95, 450/12.325, 600/13.70} {
+    \draw[gridline] (\xx, 0.80) -- (\xx, 4.00);
+    \draw[pslate!90] (\xx, 0.74) -- (\xx, 0.80);
+    \node[below,font=\tiny,text=pslate] at (\xx, 0.72) {\dt};
+  }
+
+  % 坐标轴
+  \draw[axis] (8.20, 0.80) -- (14.15, 0.80);
+  \draw[axis] (8.20, 0.80) -- (8.20, 4.15);
+  \node[font=\tiny,text=pslate] at (11.15, 0.30) {预校时结束后切网等待时长 $\Delta m = m - m_{\mathrm{ref}}$（s）};
+  \node[rotate=90,font=\tiny,text=pslate] at (7.45, 2.45) {时钟累计误差 $|\varepsilon_T|$（ms）};
+
+  % 亚毫秒容忍带（0..0.5 ms）
+  \fill[pteal!14] (8.20, 0.80) rectangle (13.70, 0.90);
+
+  % 仅校偏移曲线：0 -> 18.0 ms (y = 0.80 -> 3.50)
+  \draw[pcrimson,line width=1.6pt,dashed] (8.20, 0.80) -- (13.70, 3.50);
+  \fill[pcrimson] (13.70, 3.50) circle (2.4pt);
+
+  % 联合校准曲线：0 -> 0.05 ms (y = 0.80 -> 0.81)
+  \draw[pteal,line width=1.8pt] (8.20, 0.80) -- (13.70, 0.815);
+  \fill[pteal] (13.70, 0.815) circle (2.4pt);
+
+  % 600s 垂直对比虚线
+  \draw[pslate!60,dotted,line width=0.8pt] (13.70, 0.82) -- (13.70, 3.50);
+
+  % 左上红框：仅校偏移失效说明（严格位于红线上方）
+  \node[callout=pcrimson,anchor=north west] (errbox) at (8.36, 3.96) {
+    \textbf{仅校偏移 $\delta$（未补偿 $+30\,\mathrm{ppm}$）}\\
+    600\,s 后累计漂移 \textbf{18.0\,ms}\\
+    实测上行 32.0\,ms / 下行 \textbf{$-12.0$\,ms}（失效）
+  };
+  \draw[->,pcrimson!85!black,line width=0.75pt] (errbox.east) -- (13.58, 3.50);
+
+  % 右下绿框：联合校准精准还原说明（严格位于红线下方、绿线上方）
+  \node[callout=pteal,anchor=south east] (okbox) at (14.22, 1.02) {
+    \textbf{联合校准 $(\hat{\delta}_{\mathrm{ref}}, \hat{\beta}_{\mathrm{client}})$}\\
+    600\,s 残余误差仅 \textbf{0.05\,ms}\\
+    还原上行 \textbf{14.05} / 下行 \textbf{5.95\,ms}
+  };
+  \draw[->,pteal!85!black,line width=0.75pt] (13.45, 1.02) -- (13.66, 0.85);
+
+\end{tikzpicture}
+\end{document}

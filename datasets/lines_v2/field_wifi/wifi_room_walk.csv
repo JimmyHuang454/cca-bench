@@ -1,0 +1,24 @@
+time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment
+0,125,140,16.5,16,625,1015,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-31 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.42 wan_rtt=5.1 q=625/1015 | ANDROID | preset=WiFi_room_walk | mode=wireless | save=manual | bind=auto
+1005,137,140,1.5,1.5,685,840,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-31 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.02 wan_rtt=5.1 q=685/840
+1106,137,140,16.5,16,685,1015,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-31 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.42 wan_rtt=5.1 q=685/1015
+1106,,15,,-1,,,wireless_channel_loss_at_-31dBm
+6404,137,140,6,6,685,840,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-31 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.31 wan_rtt=5.1 q=685/840
+6404,,104,,-1,,,wireless_channel_loss_at_-31dBm
+6505,137,140,16.5,16,685,1015,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-31 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.42 wan_rtt=5.1 q=685/1015
+6505,,128,,-1,,,wireless_channel_loss_at_-31dBm
+13407,137,140,2.5,2.5,685,840,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-32 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.08 wan_rtt=5.1 q=685/840
+13407,,16,,-1,,,wireless_channel_loss_at_-32dBm
+13508,137,140,16.5,16,685,1015,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-32 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.42 wan_rtt=5.1 q=685/1015
+13508,,80,,-1,,,wireless_channel_loss_at_-32dBm
+14909,137,140,1.5,1.5,685,840,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-32 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.02 wan_rtt=5.1 q=685/840
+15008,137,140,16.5,16,685,1015,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-32 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.42 wan_rtt=5.1 q=685/1015
+15008,,4,,-1,,,wireless_channel_loss_at_-32dBm
+15510,137,140,1.5,1.5,685,840,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-32 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.02 wan_rtt=5.1 q=685/840
+15810,137,140,16.5,16,685,1015,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-32 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.42 wan_rtt=5.1 q=685/1015
+15810,,81,,-1,,,wireless_channel_loss_at_-32dBm
+16204,137,140,4.5,4,685,840,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-33 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.20 wan_rtt=5.1 q=685/840
+16305,137,140,16.5,16,685,1015,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-33 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.42 wan_rtt=5.1 q=685/1015
+16305,,8,,-1,,,wireless_channel_loss_at_-33dBm
+16808,137,140,1.5,1.5,685,840,RADIO tech=WIFI ssid=WIFI_NET id=WIFI_AP_5240MHz freq=5240 rssi=-33 rsrq=-3 sinr=45 phy_mbps=1680 busy=0.02 wan_rtt=5.1 q=685/840
+60000,0,0,,,,,end

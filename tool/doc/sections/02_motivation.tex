@@ -1,0 +1,87 @@
+\section{现有同类采集工具的局限与问题分析}\label{sec:motivation}
+
+本节首先横向剖析现有主流网络轨迹采集与回放工具在功能维度上的共性短板，进而从无线半双工物理机理与有线单向测量数学模型出发，阐明这些缺陷产生失真的深层根源，并给出新工具 \sys{} 的一对一解决映射。
+
+\subsection{现有同类采集工具的五类典型局限}\label{subsec:existing_gaps}
+
+目前学术界与工程界广泛使用的轨迹采集与仿真工具主要包括 Mahimahi~\cite{mahimahi2015}、Pantheon~\cite{pantheon2018}、Sprout/Cellsim~\cite{sprout2013} 以及各类基于 \texttt{iperf}/\texttt{ping} 的自研脚本或 ns-3 静态链路模板~\cite{ns3_2010}。尽管这些工具推动了可重复网络实验的发展，但在面向现代无线-有线混合网络时仍存在五类突出局限（汇总于表~\ref{tab:tool_comparison}）：
+
+\begin{enumerate}
+  \item \textbf{上下行不对称建模缺失}：大量公开轨迹仅录制单向发包机会，或强制上下行共享同一条容量/队列曲线与对称单向时延（$\mathrm{RTT}/2$）。在实际宽带光纤与 4G/5G 蜂窝网络中，上下行带宽比常达 $3:1$ 至 $10:1$，且前向数据路径与反向 ACK 路径经历不同的路由跳数与队列深度，单向或对称建模会掩盖反向队列拥塞与 ACK 压缩效应。
+  \item \textbf{无法刻画单包级时延波动与非拥塞丢包}：传统采集器多在粗粒度时间窗口（如 100\,ms 或 1\,s）内统计平均吞吐，并对整条链路赋予恒定基础传播时延。该抽象抹平了真实链路在同一毫秒内由 L2/HARQ 重传或微突发调度引起的**单包级时延跳变**，也无法在轨迹中显式编码与拥塞无关的随机物理丢包。
+  \item \textbf{无法无干扰采集无线移动轨迹（Wireless Trace）}：现有带宽采集器缺乏对终端射频接口（Wi-Fi RSSI、信道频段、同信道 OBSS 邻区、802.11e QBSS 负载、蜂窝 PCI/RSRP/RSRQ/SINR）的零流量采集能力；强行在无线空口执行双向满速打流会彻底破坏原本的信道争用状态。
+  \item \textbf{固定队列与漫游交接语义缺失}：移动终端在室内外行走时会跨越多个异构 AP 或蜂窝基站，缓冲区容量可从 600 包骤降至 160 包或突增至 900 包，并伴随漫游暂存（Hold）或硬切换清队（Flush）。现有轨迹格式普遍缺乏动态队列列与标准化漫游事件语义。
+  \item \textbf{无线与有线耦合、跨平台采集门槛高}：多数工具仅支持 Linux 单机环境且将端到端路径耦合录制，既难以在 Android 手机端实地行走采集无线轨迹，也无法将同一份无线移动轨迹自由嫁接到不同有线回程上进行对比评估。
+\end{enumerate}
+
+\begin{table*}[!t]
+\centering
+\caption{现有同类网络轨迹采集/仿真工具的缺陷对比与新工具 \sys{} 的解决映射}
+\label{tab:tool_comparison}
+\setlength{\tabcolsep}{3.6pt}
+\renewcommand{\arraystretch}{1.15}
+\footnotesize
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{系统 / 工具} & \makecell{\textbf{独立上下行}\\\textbf{不对称建模}} & \makecell{\textbf{单包级波动}\\\textbf{(同毫秒多批次)}} & \makecell{\textbf{无线零干扰}\\\textbf{Wireless Trace}} & \makecell{\textbf{精确非拥塞}\\\textbf{丢包槽 (\texttt{-1})}} & \makecell{\textbf{动态/异构队列}\\\textbf{与漫游事件}} & \makecell{\textbf{两跳解耦}\\\textbf{($M\times N$)}} & \makecell{\textbf{跨平台}\\\textbf{(含 Android)}} \\
+\midrule
+Mahimahi~\cite{mahimahi2015} & \pmark & \xmark & \xmark & \xmark & \xmark & \xmark & \xmark \\
+Pantheon~\cite{pantheon2018} & \pmark & \xmark & \xmark & \xmark & \xmark & \xmark & \pmark \\
+Sprout/Cellsim~\cite{sprout2013} & \pmark & \xmark & \xmark & \xmark & \xmark & \xmark & \xmark \\
+商业射频诊断~\cite{lumos5g2020,xcal2021} & \xmark & \xmark & \pmark & \xmark & \pmark & \xmark & \pmark \\
+ns-3 静态链路~\cite{ns3_2010} & \cmark & \xmark & \xmark & \xmark & \xmark & \pmark & \cmark \\
+\textbf{\sys{}（本文新工具）} & \cmark & \cmark & \cmark & \cmark & \cmark & \cmark & \cmark \\
+\bottomrule
+\end{tabular}
+\vspace{1mm}
+\begin{minipage}{\linewidth}
+\scriptsize 注：\cmark{} 表示原生完整支持；\pmark{} 表示仅部分支持（如手工配对单向文件或仅采集离线射频日志而不支持包级闭环重放）；\xmark{} 表示不支持。
+\end{minipage}
+\end{table*}
+
+\subsection{无线半双工自干扰与非饱和态失真机理}\label{subsec:half_duplex}
+
+为什么传统饱和打流工具无法正确采集无线轨迹？考虑终端（STA）经由半双工共享介质接入点（AP，如 IEEE 802.11ax~\cite{ieee80211ax}）连接至公网服务器（Server）的两跳链路。设第一跳空口在无竞争条件下的物理层有效吞吐率为 $C_{\mathrm{phy}}(t)$，周围同信道背景终端与邻区 OBSS 产生的真实空口忙占率为 $\rho_{\mathrm{bg}}(t) \in [0, 1)$。
+
+在传统全双工主动探测范式下，采集器同时以上行速率 $R_{\mathrm{probe}}^{\uparrow}$ 与下行速率 $R_{\mathrm{probe}}^{\downarrow}$ 持续打满链路。由于 802.11 CSMA/CA 的半双工与载波侦听特性，上下行探测流在空口共享同一时分信道并相互竞争信道接入权（包含 DIFS、随机退避与帧碰撞开销 $\eta_{\mathrm{col}}$），实际观测到的单向探测吞吐满足：
+\begin{equation}\label{eq:self_interference}
+  \widehat{C}^{\downarrow}_{\mathrm{coupled}}(t) = \bigl(1 - \rho_{\mathrm{bg}}(t) - \rho_{\mathrm{self}}^{\uparrow}(t) - \eta_{\mathrm{col}}\bigr) \cdot C_{\mathrm{phy}}(t),
+\end{equation}
+其中 $\rho_{\mathrm{self}}^{\uparrow}(t) > 0$ 是反向探测流自身引入的虚假空口占用。若将该受污染的 $\widehat{C}^{\downarrow}_{\mathrm{coupled}}(t)$ 直接写入单跳容量轨迹，在后续评估一个仅以温和速率 $R_{\mathrm{tx}}(t) \ll C_{\mathrm{phy}}(t)$ 发送的时延敏感算法（如 TCP Vegas~\cite{vegas1995}）或突发交互流时，仿真器仍会将其限制在 $\widehat{C}^{\downarrow}_{\mathrm{coupled}}(t)$ 以下，而无法体现「发包越温和、CSMA/CA 退避与碰撞越低」的真实物理反馈。
+
+因此，高保真无线仿真必须满足**介质物理过程与负载解耦原则**：采集阶段只记录与探测流量无关的空口物理状态向量
+\begin{equation}\label{eq:wireless_state}
+\begin{aligned}
+  \mathbf{s}_{w}(t) = \bigl(&\mathrm{tech},\, \mathrm{ssid},\, \mathrm{id},\, f_c,\, \mathrm{RSSI}, \\
+  &\mathrm{RSRQ},\, \mathrm{SINR},\, \rho_{\mathrm{bg}},\, Q_{\mathrm{ap}},\, e_{\mathrm{ho}}\bigr),
+\end{aligned}
+\end{equation}
+而在仿真阶段由原生 802.11ax MAC/PHY 协议栈根据被测传输协议的实时队列与发包节律动态求解空口竞争结果。
+
+\subsection{有线单向测量中的信号混叠与丢包归因}\label{subsec:wired_confounding}
+
+对于第二跳全双工有线链路（路由器 WAN 口至公网服务器），上下行拥有独立的物理通道，不存在半双工自干扰，可分别对上行与下行独立实施双向主动探测，以彻底解决上下行不对称问题。然而，对任意单一方向，设第 $i$ 个探测包在发送端本地单调时钟下的发送时刻为 $t_i^{\mathrm{tx}}$，在接收端本地单调时钟下的到达时刻为 $t_i^{\mathrm{rx}}$，则原始观测单向时延差 $y_i = t_i^{\mathrm{rx}} - t_i^{\mathrm{tx}}$ 服从如下混叠观测模型~\cite{paxson1998clock,moon1999clock}：
+\begin{equation}\label{eq:raw_owd_model}
+\begin{aligned}
+  y_i &= \underbrace{\alpha + \beta \cdot (t_i^{\mathrm{tx}} - t_0^{\mathrm{tx}})}_{\text{时钟偏移与线性漂移}} + \underbrace{d_{\mathrm{prop}}(t_i)}_{\text{基础传播时延}} \\
+      &\quad + \underbrace{d_{\mathrm{stall},i}}_{\text{单包级微卡顿/波动}} + \underbrace{d_{\mathrm{q}}(t_i)}_{\text{自致驻留排队}},
+\end{aligned}
+\end{equation}
+其中 $\alpha$ 为初始时钟偏移，$\beta$ 为两端晶振频率偏差导致的线性时钟漂移率，$d_{\mathrm{prop}}(t_i)$ 为不含排队的路径最小单向传播时延，$d_{\mathrm{stall},i} \ge 0$ 为同一毫秒内作用于局部报文的**单包级波动**（如底层 L2 重传或微突发调度延迟），$d_{\mathrm{q}}(t_i) \ge 0$ 为主动饱和探测自身在瓶颈路由器缓冲区内堆积的驻留排队时延。
+
+\begin{remark}[双重排队陷阱与两类丢包分离]
+若未从 $y_i$ 中剥离自致驻留排队 $d_{\mathrm{q}}(t_i)$ 而直接写入回放轨迹，重放时被测传输流自身产生的排队将与录制期 $d_{\mathrm{q}}(t_i)$ 发生二次叠加（双重缓冲膨胀）。同时，当接收端检测到序列号跳变（$s_i > s_{i-1} + 1$）时，必须区分**拥塞溢出丢包**（发生于 $d_{\mathrm{q}}(t_i) \approx d_{\mathrm{q}}^{\max}$，应交由仿真器队列上限 $Q(t)$ 动态触发）与**非拥塞物理丢包**（发生于低队列或排空期，须显式编码为 \texttt{delay=-1} 精确丢包槽位）。
+\end{remark}
+
+\subsection{新工具 \sys{} 的针对性解决思路}\label{subsec:how_we_solve}
+
+针对上述五类痛点，\sys{} 在架构、格式与算法三个层面给出了一一对应的系统性解决方案：
+\begin{itemize}
+  \item \textbf{针对上下行不对称}：服务端与客户端分别记录上行与下行原始包到达流，独立执行校准、反演与压缩，并在 8 列有线格式中显式分离 \texttt{up\_*} 与 \texttt{down\_*} 容量、时延及动态队列。
+  \item \textbf{针对单包级波动与非拥塞丢包}：引入同毫秒多行逐批次语义（$t_k \ge t_{k-1}$），通过 25\,ms 滑窗剥离驻留排队后按 0.5\,ms 量化保留单包级微卡顿 $d_{\mathrm{stall},i}$，并以队列占用比判别注入 \texttt{delay=-1} 物理丢包槽位。
+  \item \textbf{针对无线轨迹缺失与自干扰}：引入零流量系统射频遥测 + 0.138\,Mbps 错峰轻探测模式，输出 14 列 \texttt{datasets/wireless/} 轨迹，将空口争用交由 ns-3 原生 802.11ax MAC/PHY 动态求解。
+  \item \textbf{针对两跳耦合与异构 AP 队列/漫游}：物理切分第一跳与第二跳，以 $O(M+N)$ 采集支持 $M \times N$ 组合重放，并在轨迹与 ns-3 引擎中原生实现异构 \texttt{ap\_queue\_pkts} 缩放与 \texttt{ROAM\_HOLD} / \texttt{SOFT\_HO\_HOLD} / \texttt{HARD\_HO\_FLUSH} 三类漫游交接事件机。
+  \item \textbf{针对时钟漂移与自致排队混叠}：设计 2000\,ms 脉冲饱和 + 150\,ms 微排空探测波形，通过 1\,s 分桶下包络线性回归与周期动态队列反演彻底解混叠。
+\end{itemize}
+
+以下第~\ref{sec:arch} 节与第~\ref{sec:algo} 节将详细展开新工具的架构规范与核心算法。

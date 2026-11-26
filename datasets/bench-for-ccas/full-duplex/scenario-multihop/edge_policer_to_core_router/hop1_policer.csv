@@ -1,0 +1,4 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,8,2,0,跳 1 链路无缓冲硬限速: 上行最多直通 8 包/ms(96 Mbps)
+0,D,40,2,200,跳 1 下行: 480 Mbps / 2 ms / 200 包
+10000,B,0,,,结束行

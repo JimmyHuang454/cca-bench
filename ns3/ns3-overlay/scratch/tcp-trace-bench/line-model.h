@@ -40,10 +40,26 @@ struct LineV2DirectionSchedule {
     std::vector<LinePoint> effectiveDelay;    ///< Last valid delay [ms] for base RTT integrals
 };
 
+struct LineV2RadioEvent {
+    int64_t ms{0};
+    std::string tech{"WIFI"};
+    std::string cellOrBssid{"AP_0"};
+    double rssiDbm{-60.0};
+    double rsrqDb{-3.0};
+    double sinrDb{25.0};
+    double busyLoad{0.05};
+    double wanRttMs{18.0};
+    bool isSoftHandover{false};
+    bool isHardHandover{false};
+};
+
 struct LineV2ScenarioData {
     int64_t endMs{0};
+    bool isHalfDuplex{false};
+    bool isRadioMobility{false};
     LineV2DirectionSchedule up;
     LineV2DirectionSchedule down;
+    std::vector<LineV2RadioEvent> radioEvents;
 };
 
 extern std::vector<LinePoint> g_upDelay, g_downDelay, g_upCapacity;

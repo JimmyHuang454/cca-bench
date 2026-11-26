@@ -1,0 +1,109 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pslate}{RGB}{88,98,110}
+
+\tikzset{
+  >={Stealth[length=5.5pt,width=3.8pt]},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % ====== 上面板：2000 ms 半双工时分四相探测波形 ======
+  \node[anchor=west,font=\footnotesize\bfseries,text=pnavy] at (0.6, 7.35) {(a) 半双工时分四相探测波形（2000\,ms 周期，上下行严格错峰免自碰撞）};
+
+  % 坐标轴
+  \draw[->,thick,pslate] (0.6, 4.45) -- (15.9, 4.45) node[right,font=\scriptsize] {$t$ (ms)};
+  \draw[->,thick,pslate] (0.6, 4.45) -- (0.6, 6.80);
+  \node[font=\scriptsize,text=pslate,rotate=90] at (0.22, 5.62) {发包速率};
+
+  % 相 1：0~700 ms 下行独占饱和
+  \draw[fill=pteal!18,draw=pteal!85!black,line width=0.9pt] (0.85, 4.45) rectangle (5.20, 5.95);
+  \node[font=\scriptsize\bfseries,text=pteal!90!black,align=center] at (3.02, 5.30) {相 1：下行独占饱和\\{\tiny DL 满载追速 ($L_{\mathrm{wire}}$) $\cdot$ UL 静默}};
+  \draw[fill=pblue!18,draw=pblue!70,thin] (0.85, 4.45) rectangle (5.20, 4.66);
+  \node[font=\tiny,text=pblue!90!black] at (3.02, 4.555) {UL 仅每 50\,ms 回 64\,B 反馈（占空比 $<0.1\%$）};
+
+  % 相 2：700~900 ms 自适应早停微排空
+  \draw[fill=pamber!25,draw=pamber!90!black,line width=0.9pt] (5.20, 4.45) rectangle (6.45, 4.90);
+  \node[font=\tiny\bfseries,text=pamber!90!black,fill=white,inner sep=1.5pt,align=center] (p2) at (5.82, 6.42) {相 2：自适应微排空\\(清空 AP 下行队列)};
+  \draw[->,thick,pamber!90!black] (p2.south) -- (5.82, 4.94);
+
+  % 相 3：900~1600 ms 上行独占饱和
+  \draw[fill=pblue!18,draw=pblue!85!black,line width=0.9pt] (6.45, 4.45) rectangle (10.80, 5.95);
+  \node[font=\scriptsize\bfseries,text=pblue!90!black,align=center] at (8.62, 5.30) {相 3：上行独占饱和\\{\tiny UL 满载追速 ($L_{\mathrm{wire}}$) $\cdot$ DL 静默}};
+  \draw[fill=pteal!18,draw=pteal!70,thin] (6.45, 4.45) rectangle (10.80, 4.66);
+  \node[font=\tiny,text=pteal!90!black] at (8.62, 4.555) {DL 仅每 50\,ms 回 64\,B 反馈（占空比 $<0.1\%$）};
+
+  % 相 4a：1600~1850 ms 微排空
+  \draw[fill=pamber!25,draw=pamber!90!black,line width=0.9pt] (10.80, 4.45) rectangle (12.25, 4.90);
+  \node[font=\tiny\bfseries,text=pamber!90!black,fill=white,inner sep=1.5pt,align=center] (p4a) at (11.52, 6.42) {相 4a：微排空\\(清空 STA 队列)};
+  \draw[->,thick,pamber!90!black] (p4a.south) -- (11.52, 4.94);
+
+  % 相 4b：1850~2000 ms 双向并发短校验窗
+  \draw[fill=pteal!22,draw=pteal!85!black,line width=0.85pt] (12.25, 5.15) rectangle (14.95, 5.82);
+  \draw[fill=pblue!22,draw=pblue!85!black,line width=0.85pt] (12.25, 4.45) rectangle (14.95, 5.12);
+  \node[font=\tiny\bfseries,text=pteal!90!black] at (13.60, 5.48) {DL 并发 ($R_{\mathrm{DL}}^{\mathrm{sim}}$)};
+  \node[font=\tiny\bfseries,text=pblue!90!black] at (13.60, 4.78) {UL 并发 ($R_{\mathrm{UL}}^{\mathrm{sim}}$)};
+  \node[font=\tiny\bfseries,text=pcrimson,fill=white,inner sep=1.5pt,align=center] (p4b) at (13.80, 6.42) {相 4b：150\,ms 并发校验\\(测半双工退化比 $\eta_{\mathrm{hd}}$)};
+  \draw[->,thick,pcrimson] (13.60, 6.18) -- (13.60, 5.86);
+
+  % 刻度与竖向对齐虚线
+  \foreach \x/\lab in {0.85/0, 5.20/700, 6.45/900, 10.80/1600, 12.25/1850, 14.95/2000} {
+    \draw[dotted,pslate!60] (\x, 0.45) -- (\x, 4.45);
+    \node[font=\tiny,text=pslate] at (\x, 4.22) {\lab};
+  }
+
+  % ====== 下面板：接收端观测时延、队列反演与退化校验 ======
+  \node[anchor=west,font=\footnotesize\bfseries,text=pnavy] at (0.6, 3.65) {(b) 接收端单向时延响应、双端队列容量反演与并发退化校验};
+
+  \draw[->,thick,pslate] (0.6, 0.50) -- (15.9, 0.50) node[right,font=\scriptsize] {$t$ (ms)};
+  \draw[->,thick,pslate] (0.6, 0.50) -- (0.6, 3.25);
+  \node[font=\scriptsize,text=pslate,rotate=90] at (0.22, 1.88) {校准单向时延};
+
+  % 零排队基准线
+  \draw[pamber!90!black,dashed,line width=1.1pt] (0.85, 0.90) -- (12.25, 0.90);
+  \node[font=\tiny\bfseries,text=pamber!90!black,fill=white,inner sep=1pt] at (3.20, 0.68) {零排队传播基准 $d_{\mathrm{base}}$};
+
+  % 下行 OWD 曲线 (0~900 ms)
+  \draw[pteal!90!black,line width=1.45pt]
+    (0.85, 0.90) -- (1.30, 1.00) -- (2.05, 2.15) -- (3.15, 2.48) -- (5.08, 2.56)
+    -- (5.65, 1.02) -- (6.45, 0.90);
+  \fill[pamber!95!black] (6.10, 0.90) circle (2.1pt);
+  \draw[<->,thick,pteal!90!black] (4.70, 0.92) -- (4.70, 2.54);
+  \node[font=\tiny\bfseries,text=pteal!90!black,align=right,anchor=east] at (4.55, 1.62) {峰值排队 $\Delta d_{\mathrm{DL}}^{\max}$\\反演 $C_{\mathrm{DL}}$ 与 $\widehat{Q}_{\mathrm{AP}}$};
+
+  % 上行 OWD 曲线 (900~1850 ms)
+  \draw[pblue!90!black,line width=1.45pt]
+    (6.45, 0.90) -- (6.95, 1.00) -- (7.75, 1.95) -- (8.85, 2.25) -- (10.68, 2.33)
+    -- (11.30, 1.04) -- (12.25, 0.90);
+  \fill[pamber!95!black] (11.90, 0.90) circle (2.1pt);
+  \draw[<->,thick,pblue!90!black] (10.30, 0.92) -- (10.30, 2.31);
+  \node[font=\tiny\bfseries,text=pblue!90!black,align=right,anchor=east] at (10.15, 1.52) {峰值排队 $\Delta d_{\mathrm{UL}}^{\max}$\\反演 $C_{\mathrm{UL}}$ 与 $\widehat{Q}_{\mathrm{STA}}$};
+
+  % 相 4b 并发校验区
+  \draw[fill=pcrimson!8,draw=pcrimson!75,dashed,rounded corners=3pt,line width=0.8pt] (12.25, 0.90) rectangle (14.95, 2.95);
+  \node[font=\tiny\bfseries,text=pcrimson,align=center] at (13.60, 2.52) {$\eta_{\mathrm{hd}} = \dfrac{R_{\mathrm{DL}}^{\mathrm{sim}}}{C_{\mathrm{DL}}} + \dfrac{R_{\mathrm{UL}}^{\mathrm{sim}}}{C_{\mathrm{UL}}}$};
+  \node[font=\tiny,text=pnavy,align=left,anchor=west] at (12.40, 1.52) {
+    $\bullet$ 全双工：$\eta_{\mathrm{hd}} \approx 2.0$\\
+    $\bullet$ Wi-Fi：$\eta_{\mathrm{hd}} \in [0.75, 0.95]$\\
+    $\bullet$ 5G TDD：$\eta_{\mathrm{hd}} \approx 1.0$
+  };
+
+  % X 轴底部刻度
+  \foreach \x/\lab in {0.85/0, 5.20/700, 6.45/900, 10.80/1600, 12.25/1850, 14.95/2000} {
+    \node[font=\tiny,text=pslate] at (\x, 0.25) {\lab};
+  }
+
+\end{tikzpicture}
+\end{document}

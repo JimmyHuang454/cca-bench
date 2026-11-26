@@ -1,0 +1,6 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,4,10,0,跳 2 ISP 边缘无缓冲硬限速 Policer: 48 Mbps(4包/ms) / 10 ms / queue=0
+0,D,20,10,400,跳 2 下行: 240 Mbps / 10 ms / 400 包队列
+4500,U,3,10,,"ISP 策略收紧硬限速至 36 Mbps (3 包/ms), 仍保持 queue=0"
+9500,U,4,10,,恢复 48 Mbps 硬限速
+12000,B,0,,,结束行

@@ -41,6 +41,23 @@ BENCH_BIN     ?= $(NS3_ROOT)/build/scratch/ns3-dev-tcp-capacity-trace-optimized
 LTE_BIN       ?= $(NS3_ROOT)/build/scratch/ns3-dev-tcp-lte-highspeed-handover-optimized
 WIFI_BIN      ?= $(NS3_ROOT)/build/scratch/ns3-dev-tcp-wifi-bench-optimized
 
+CCAS_BIN           ?= $(NS3_ROOT)/build/scratch/bench-for-ccas/ns3-dev-bench-for-ccas-optimized
+CCAS_SCRIPT        ?= $(CURDIR)/ns3-overlay/scratch/bench-for-ccas/run_bench.py
+CCAS_DATASET       ?=
+CCAS_DATASETS      ?=
+CCAS_DATASET_DIR   ?=
+CCAS_HOPS          ?=
+CCAS_WIRELESS_ENGINE ?=
+CCAS_ALGS          ?=
+CCAS_WORKLOADS     ?=
+CCAS_WORKLOAD_FILE ?=
+CCAS_REPEATS       ?=
+CCAS_PARALLEL      ?=
+CCAS_DURATION      ?=
+CCAS_WARMUP        ?=
+CCAS_OUT_DIR       ?=
+CCAS_ARGS          ?=
+
 WORKLOAD_MAP  := app=$(WORKLOAD_DIR)/app.csv,websearch=$(WORKLOAD_DIR)/websearch.csv,vl2=$(WORKLOAD_DIR)/vl2.csv,pageload=$(WORKLOAD_DIR)/pageload.csv,http2_mux_rr=$(WORKLOAD_DIR)/http2_mux_rr.csv,http2_mux_srpt=$(WORKLOAD_DIR)/http2_mux_srpt.csv
 QUEUES_FLAG   := $(if $(QUEUES),--queues $(QUEUES),)
 RESUME_FLAG   := $(if $(filter 1 true yes,$(RESUME)),--resume,)
@@ -49,18 +66,20 @@ RESUME_FLAG   := $(if $(filter 1 true yes,$(RESUME)),--resume,)
 LTE_TRACES := traces/mahimahi/Verizon-LTE-driving.down
 LEO_TRACES := traces/leocc/4.8K.zip
 
-.PHONY: help setup-bench test-core sync-bench build-bench workloads convert-mahimahi \
+.PHONY: help setup-bench test-core test-ccas test-wireless-hd sync-bench build-bench build-ccas workloads convert-mahimahi \
         trace_to_lines cache_to_workload \
-        bench bench-wired bench-wifi bench-synth bench-4g bench-lte bench-5g bench-leo \
+        bench bench-ccas report-ccas bench-wired bench-wifi bench-synth bench-4g bench-lte bench-5g bench-leo \
         bench-lines-quick bench-lines bench-datasets bench-full bench-basic \
-        summary report clean-bench clean-all \
+        summary report clean-bench clean-ccas clean-all \
         setup smoke fetch fetch-mahimahi fetch-leocc 4g-paper lte leo mobile lines figures all clean-results
 
 help:
 	@echo "=== 1. Build, Unit Tests & Datasets ==="
-	@echo "  make setup-bench       Clone ns-3 + overlay, build all 3 engines (capacity-trace, 4G PHY, Wi-Fi 802.11ax)"
+	@echo "  make setup-bench       Clone ns-3 + overlay, build all engines (capacity-trace, 4G PHY, Wi-Fi 802.11ax, bench-for-ccas)"
 	@echo "  make test-core         Run C unit tests for kernel/tcp_copa_auto/copa_auto_core.h"
-	@echo "  make build-bench       Sync copa_auto_core.h + ns3-overlay and rebuild all 3 ns-3 binaries"
+	@echo "  make build-bench       Sync copa_auto_core.h + ns3-overlay and rebuild all ns-3 binaries"
+	@echo "  make build-ccas        Sync ns3-overlay/scratch/bench-for-ccas and build bench-for-ccas"
+	@echo "  make test-ccas         Build bench-for-ccas and run CSV format + ns-3 parity tests"
 	@echo "  make workloads         Ensure datasets/workloads/*.csv exist"
 	@echo "  make trace_to_lines    Run configured scripts/data/trace_to_lines.py"
 	@echo "  make cache_to_workload Run configured scripts/data/cache_to_workload.py"
@@ -68,6 +87,7 @@ help:
 	@echo ""
 	@echo "=== 2. Unified Benchmark Suite (results -> results/ns3/<shard>/) ==="
 	@echo "  make bench             Run configured scripts/bench/run_trace_bench.py"
+	@echo "  make bench-ccas        Run bench-for-ccas batch suite via run_bench.py (CCAS_DATASET/CCAS_HOPS/CCAS_ALGS/CCAS_WORKLOADS/...)"
 	@echo "  make legacy-bench      Run the previous suite for SHARD=$(SHARD)"
 	@echo "  make bench-wired       Wired links (datasets/lines/wired/*.json: home, wan, dc, step)"
 	@echo "  make bench-wifi        Real 802.11ax Wi-Fi MAC/PHY (datasets/lines/wifi/*.json: home, wall, cafe)"
@@ -84,7 +104,9 @@ help:
 	@echo "=== 3. Reports & Cleanup ==="
 	@echo "  make summary           Re-run eval_report.py on OUT_DIR and print comparison_summary.md"
 	@echo "  make report            Aggregate ALL results/ns3/* + results/kernel/* -> results/reports/all_summary.md"
+	@echo "  make report-ccas       Re-render summary.md from existing results/bench-for-ccas/latest/summary.json"
 	@echo "  make clean-bench       Delete results/ns3"
+	@echo "  make clean-ccas        Delete ns3/results/bench-for-ccas"
 	@echo "  make clean-all         Delete results/ns3, results/kernel, results/reports, results/cache"
 	@echo ""
 	@echo "=== 4. Legacy Paper Scenarios ==="
@@ -121,16 +143,51 @@ setup-bench:
 	$(MAKE) sync-bench
 	cd "$(NS3_ROOT)" && ./ns3 configure --build-profile=optimized --disable-python --disable-werror \
 		--enable-modules=core,network,internet,point-to-point,applications,traffic-control,lte,wifi,mobility,buildings,propagation,spectrum,flow-monitor
-	cd "$(NS3_ROOT)" && ./ns3 build tcp-trace-bench tcp-capacity-trace tcp-lte-highspeed-handover tcp-wifi-bench
+	cd "$(NS3_ROOT)" && ./ns3 build tcp-trace-bench tcp-capacity-trace tcp-lte-highspeed-handover tcp-wifi-bench bench-for-ccas
 	ln -sf ns3-dev-tcp-capacity-trace-optimized "$(NS3_ROOT)/build/scratch/ns3-dev-tcp-capacity-trace-default"
 	ln -sf ns3-dev-tcp-lte-highspeed-handover-optimized "$(NS3_ROOT)/build/scratch/ns3-dev-tcp-lte-highspeed-handover-default"
 	ln -sf ns3-dev-tcp-wifi-bench-optimized "$(NS3_ROOT)/build/scratch/ns3-dev-tcp-wifi-bench-default"
 
 build-bench: sync-bench
-	cd "$(NS3_ROOT)" && ./ns3 build tcp-trace-bench tcp-capacity-trace tcp-lte-highspeed-handover tcp-wifi-bench
+	cd "$(NS3_ROOT)" && ./ns3 build tcp-trace-bench tcp-capacity-trace tcp-lte-highspeed-handover tcp-wifi-bench bench-for-ccas
 	ln -sf ns3-dev-tcp-capacity-trace-optimized "$(NS3_ROOT)/build/scratch/ns3-dev-tcp-capacity-trace-default"
 	ln -sf ns3-dev-tcp-lte-highspeed-handover-optimized "$(NS3_ROOT)/build/scratch/ns3-dev-tcp-lte-highspeed-handover-default"
 	ln -sf ns3-dev-tcp-wifi-bench-optimized "$(NS3_ROOT)/build/scratch/ns3-dev-tcp-wifi-bench-default"
+
+build-ccas:
+	mkdir -p "$(NS3_ROOT)/scratch/bench-for-ccas"
+	cp -R "$(CURDIR)/ns3-overlay/scratch/bench-for-ccas/." "$(NS3_ROOT)/scratch/bench-for-ccas/"
+	cd "$(NS3_ROOT)" && ./ns3 build bench-for-ccas
+
+test-ccas: build-ccas
+	python3 "$(REPO_ROOT)/scripts/bench/tests/test_bench_for_ccas.py" -v
+
+test-wireless-hd: build-ccas
+	python3 "$(REPO_ROOT)/scripts/bench/tests/test_wireless_hd.py" -v
+
+bench-ccas: build-ccas
+	@if [ ! -x "$(CCAS_BIN)" ]; then $(MAKE) build-ccas; fi
+	python3 "$(CCAS_SCRIPT)" \
+		$(if $(CCAS_DATASET),--dataset "$(CCAS_DATASET)",) \
+		$(if $(CCAS_DATASETS),--datasets "$(CCAS_DATASETS)",) \
+		$(if $(CCAS_DATASET_DIR),--dataset-dir "$(CCAS_DATASET_DIR)",) \
+		$(if $(CCAS_HOPS),--hops "$(CCAS_HOPS)",) \
+		$(if $(CCAS_WIRELESS_ENGINE),--wireless-engine "$(CCAS_WIRELESS_ENGINE)",) \
+		$(if $(CCAS_ALGS),--ccas "$(CCAS_ALGS)",) \
+		$(if $(CCAS_WORKLOADS),--workloads "$(CCAS_WORKLOADS)",) \
+		$(if $(CCAS_WORKLOAD_FILE),--workload-file "$(CCAS_WORKLOAD_FILE)",) \
+		$(if $(CCAS_REPEATS),--repeats "$(CCAS_REPEATS)",) \
+		$(if $(CCAS_PARALLEL),--parallel "$(CCAS_PARALLEL)",) \
+		$(if $(CCAS_DURATION),--duration "$(CCAS_DURATION)",) \
+		$(if $(CCAS_WARMUP),--warmup "$(CCAS_WARMUP)",) \
+		$(if $(CCAS_OUT_DIR),--out-dir "$(CCAS_OUT_DIR)",) \
+		$(CCAS_ARGS)
+
+clean-ccas:
+	rm -rf "$(CURDIR)/results/bench-for-ccas"
+
+report-ccas:
+	python3 "$(CCAS_SCRIPT)" --report-only "$(if $(CCAS_OUT_DIR),$(CCAS_OUT_DIR),$(CURDIR)/results/bench-for-ccas)"
 
 workloads:
 	@mkdir -p "$(WORKLOAD_DIR)"

@@ -1,0 +1,136 @@
+\section{解耦两跳架构与双轨轨迹规范}\label{sec:arch}
+
+\subsection{系统总体架构}\label{subsec:sys_arch}
+
+\sys{} 采用「采集平面—鉴权合成服务平面—ns-3 两跳联合仿真平面」三层解耦架构（如图~\ref{fig:architecture} 所示）。整个系统的核心设计原则在于将无线空口与有线回程的测量过程、数据落盘目录以及 ns-3 物理重放模块彻底分离：
+
+\begin{figure*}[!t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[node distance=5mm and 6mm]
+  % Left column: Collectors
+  \node[hdr=pteal,minimum width=5.1cm] (col_hdr) {一、跨平台采集客户端（Android / macOS / Win / Linux）};
+  \node[blk=pteal,below=3mm of col_hdr,minimum width=5.1cm,align=left] (col_w) {%
+    \textbf{无线移动采集模式 (\texttt{--wireless})}\\
+    {\scriptsize $\bullet$ 零流量提取 SSID / BSSID / 频段 / RSSI / PHY 速率}\\
+    {\scriptsize $\bullet$ 扫描 OBSS 邻区数与 802.11e QBSS 负载 IE (ID=11)}\\
+    {\scriptsize $\bullet$ 4G/5G PCI / RSRP / RSRQ / SINR + 20\,ms 轻量心跳}
+  };
+  \node[blk=pblue,below=3mm of col_w,minimum width=5.1cm,align=left] (col_l) {%
+    \textbf{全双工有线采集模式 (\texttt{--wired})}\\
+    {\scriptsize $\bullet$ 绑定物理网口 (PC / Type-C RJ45) 全双工直测 WAN}\\
+    {\scriptsize $\bullet$ 独立阻塞 RX 线程 + 纳秒级自旋对齐 TX Pacer 线程}\\
+    {\scriptsize $\bullet$ 2000\,ms 脉冲周期（1850\,ms 饱和 + 150\,ms 微排空）}
+  };
+
+  % Middle column: Server & Synthesizer
+  \node[hdr=pnavy,right=7mm of col_hdr,minimum width=5.1cm] (srv_hdr) {二、鉴权探测与自动合成服务端 (\texttt{trace-server})};
+  \node[blk=pnavy,below=3mm of srv_hdr,minimum width=5.1cm,align=left] (srv_auth) {%
+    \textbf{TCP 控制面与安全鉴权}\\
+    {\scriptsize $\bullet$ 16B 随机 Nonce + HMAC-SHA256 挑战-响应}\\
+    {\scriptsize $\bullet$ 动态分配会话 UDP 端口；支持预览审核与手动上传}
+  };
+  \node[blk=pamber,below=3mm of srv_auth,minimum width=5.1cm,align=left] (srv_syn) {%
+    \textbf{双模态轨迹合成引擎 (\texttt{synthesizer.rs})}\\
+    {\scriptsize $\bullet$ 无线合成：多源 \texttt{busy\_load} 融合 + AP 队列 + 漫游机}\\
+    {\scriptsize $\bullet$ 有线合成：下包络去漂移 + 队列剥离 + \texttt{-1} 丢包分离}
+  };
+
+  % Right column: Datasets & ns-3
+  \node[hdr=pplum,right=7mm of srv_hdr,minimum width=5.1cm] (ns3_hdr) {三、双轨数据集与 ns-3 两跳组合引擎};
+  \node[blk=pteal,below=3mm of ns3_hdr,minimum width=5.1cm,align=left] (ds_w) {%
+    \textbf{\texttt{datasets/wireless/<ds>/<sc>.csv}}\\
+    {\scriptsize 14 列纯无线状态（驱动 Hop 1: 802.11ax + 背景 STA）}
+  };
+  \node[blk=pblue,below=2.5mm of ds_w,minimum width=5.1cm,align=left] (ds_l) {%
+    \textbf{\texttt{datasets/wired/<ds>/<sc>.csv}}\\
+    {\scriptsize 8 列纯数字槽位（驱动 Hop 2: \texttt{MahimahiGate}）}
+  };
+  \node[blk=pplum,below=2.5mm of ds_l,minimum width=5.1cm,align=left] (ns3_eng) {%
+    \textbf{\texttt{tcp-wifi-bench} ($M \times N$ 物理联合仿真)}\\
+    {\scriptsize STA $\xleftrightarrow{\text{802.11ax 半双工}}$ AP ($\text{FifoQueueDisc}$) $\xleftrightarrow{\text{有线门控}}$ Server}
+  };
+
+  % Connections
+  \draw[arr=pnavy] (col_w.east) -- ++(3.2mm,0) |- (srv_auth.west);
+  \draw[arr=pblue] (col_l.east) -- ++(3.2mm,0) |- (srv_syn.west);
+  \draw[arr=pnavy] (srv_auth.south) -- (srv_syn.north);
+  \draw[arr=pteal] (srv_syn.east) -- ++(3.2mm,0) |- (ds_w.west);
+  \draw[arr=pblue] (srv_syn.east) -- ++(3.2mm,0) |- (ds_l.west);
+  \draw[arr=pteal] (ds_w.south) -- ++(0,-1.2mm) -| ([xshift=-1.4cm]ns3_eng.north);
+  \draw[arr=pblue] (ds_l.south) -- ([xshift=0cm]ns3_eng.north);
+\end{tikzpicture}%
+}
+\caption{\sys{} 端到端系统架构图。左侧客户端按需以无线零干扰或有线全双工模式采集，经中部鉴权与双模态合成服务端自动生成标准化双轨 CSV，右侧 ns-3 引擎实现 $M\times N$ 两跳自由组合仿真。}
+\label{fig:architecture}
+\end{figure*}
+
+\begin{itemize}
+  \item \textbf{第一跳采集（\texttt{datasets/wireless/}）}：采集者在典型移动场景（进出房间穿墙、咖啡馆多人共用 Wi-Fi、楼宇切换至 4G/5G、高铁/高速基站漫游）手持终端即可完成零流量或极低流量采集，不依赖任何特定有线公网带宽。
+  \item \textbf{第二跳采集（\texttt{datasets/wired/}）}：使用 PC/Mac 网口或手机 Type-C 转 RJ45 有线网卡直连路由器，向公网自建 \texttt{trace-server} 发起全双工脉冲饱和探测，精确刻画路由器 WAN 口到公网服务器的逐毫秒发包槽位、微抖动、随机丢包与动态队列深度。
+  \item \textbf{$M \times N$ 自由组合仿真}：设已采集 $M$ 份无线移动轨迹与 $N$ 份全双工有线轨迹，在 ns-3 中通过 \texttt{--wirelessTrace} 与 \texttt{--wiredTrace} 参数即可任意配对，以 $O(M+N)$ 的实地采样成本构造 $M \times N$ 种真实端到端混合测试拓扑。
+\end{itemize}
+
+\subsection{第一跳纯无线移动轨迹规范（14 列）}\label{subsec:wireless_format}
+
+第一跳轨迹以事件驱动方式存储于 \texttt{datasets/wireless/<dataset>/<scenario>.csv}，首行时间戳必须为 \texttt{0}，末行以 \texttt{event=END} 标定轨迹总时长 $T_{\mathrm{end}}$。如表~\ref{tab:wireless_schema} 所示，全部 14 列完整覆盖了无线接入制式、接入点拓扑标识、物理信号质量、多用户空口负载、异构缓冲区上限以及漫游交接事件机。
+
+\begin{table}[!t]
+\centering
+\caption{第一跳纯无线移动轨迹（\texttt{datasets/wireless/}）14 列格式规范}
+\label{tab:wireless_schema}
+\setlength{\tabcolsep}{2.8pt}
+\renewcommand{\arraystretch}{1.12}
+\scriptsize
+\begin{tabular}{@{}llp{4.3cm}@{}}
+\toprule
+\textbf{列名} & \textbf{类型 / 量纲} & \textbf{物理含义与 ns-3 驱动语义} \\
+\midrule
+\texttt{time} & 整数 (ms) & 非递减毫秒时间戳，首行 \texttt{0}，末行 $T_{\mathrm{end}}$ \\
+\texttt{tech} & 字符串 & 接入制式：\texttt{WIFI}、\texttt{LTE} 或 \texttt{NR} \\
+\texttt{ssid} & 字符串 & Wi-Fi SSID（蜂窝填 \texttt{CELL}），区分同网/跨网切换 \\
+\texttt{ap\_id} & 字符串 & 唯一接入点标识（BSSID 或蜂窝 \texttt{PCI\_xxx}） \\
+\texttt{freq\_mhz} & 整数 (MHz) & 载波频段（如 5180\,MHz、2412\,MHz、1800/3500\,MHz） \\
+\texttt{rssi\_dbm} & 整数 (dBm) & 接收信号强度（Wi-Fi RSSI / 蜂窝 RSRP） \\
+\texttt{rsrq\_db} & 整数 (dB) & 参考信号接收质量（反映基站 PRB 负载） \\
+\texttt{sinr\_db} & 整数 (dB) & 有效信噪干扰比（含同信道 OBSS 干扰） \\
+\texttt{tx/rx\_phy\_mbps} & 整数 (Mbps) & 终端测得的上下行物理层协商速率（2 列） \\
+\texttt{busy\_load} & 浮点 $[0,0.95]$ & 背景空口忙占率，驱动 ns-3 同 AP/OBSS 竞争流 \\
+\texttt{ap\_queue\_pkts} & 整数 (pkts) & 当前 AP/基站独立队列上限（1500\,B/包） \\
+\texttt{event} & 枚举字符串 & \texttt{ROAM\_HOLD\_*MS} / \texttt{SOFT\_HO\_HOLD\_*MS} / \texttt{HARD\_HO\_FLUSH} / \texttt{END} \\
+\texttt{comment} & 字符串 & 物理环境与人工打标注释 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{第二跳全双工有线逐槽位轨迹规范（8 列）}\label{subsec:wired_format}
+
+第二跳轨迹面向逐毫秒门控重放（slot-level gating），存储于 \texttt{datasets/wired/<dataset>/<scenario>.csv}，严格遵循以下四条语法与语义约定（表~\ref{tab:wired_schema}）：
+\begin{enumerate}
+  \item \textbf{纯数字、零单位后缀}：除 \texttt{comment} 外所有字段均为纯数值，统一以 1500\,Bytes 标准以太网 MTU 数据包作为容量与队列量纲（$1\,\text{pkt/ms} = 12\,\text{Mbps}$，$400\,\text{pkts} = 600\,\text{KB}$），消除解析歧义。
+  \item \textbf{同毫秒多行逐批次控制}：允许相邻行具有相同时间戳（$t_k \ge t_{k-1}$），用于在同一毫秒内按序表达多个具有不同传播时延或丢包属性的发送批次。例如，在 $t=1$\,ms 连续写入 \texttt{(2, 20)}、\texttt{(1, 30)}、\texttt{(1, -1)} 表示该毫秒发放的 4 个槽位中，前 2 个单向时延为 20\,ms，第 3 个因微抖动升至 30\,ms，第 4 个发生物理丢包。
+  \item \textbf{\texttt{delay = -1} 精确丢包槽位与空值延续}：设状态变量 $d_{\mathrm{last}} \ge 0$ 记录上一有效单向时延。当某行 \texttt{delay} 列为空（\texttt{""}）时自动继承 $d_{\mathrm{last}}$；当取值为 \texttt{-1} 时触发精确物理丢包且\textbf{不覆写} $d_{\mathrm{last}}$，保证丢包后紧邻批次无缝恢复正常时延。
+  \item \textbf{显式零容量静默与动态队列缩放}：当活跃突发之后出现链路静默或短暂中断时，于 $t_{\mathrm{act}}+1$ 插入 \texttt{cap=0} 行；\texttt{queue} 列仅在队列容量变化超过阈值时输出新值（\texttt{0} 表示立即清空队列），其余行留空延续，显著压缩文件体积。
+\end{enumerate}
+
+\begin{table}[!t]
+\centering
+\caption{第二跳全双工有线逐槽位轨迹（\texttt{datasets/wired/}）8 列格式规范}
+\label{tab:wired_schema}
+\setlength{\tabcolsep}{2.4pt}
+\renewcommand{\arraystretch}{1.12}
+\scriptsize
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}llp{4.2cm}@{}}
+\toprule
+\textbf{列名} & \textbf{约束 / 量纲} & \textbf{语义定义} \\
+\midrule
+\texttt{time} & 必填，整数 (ms) & 非递减毫秒时间戳（支持同毫秒多行），末行 $T_{\mathrm{end}}$ \\
+\texttt{up\_cap}, \texttt{down\_cap} & 必填，整数 (pkts) & 上/下行每毫秒发放的 1500\,B 包槽位数（2 列） \\
+\texttt{up\_delay}, \texttt{down\_delay} & 可选，实数 (ms) & $\ge 0$ 单向时延；\texttt{-1} 物理丢包槽位；留空延续 $d_{\mathrm{last}}$（2 列） \\
+\texttt{up\_queue}, \texttt{down\_queue} & 可选，整数 (pkts) & 瓶颈队列上限（1500\,B 包）；\texttt{0} 清队；留空延续（2 列） \\
+\texttt{comment} & 可选，字符串 & 链路场景与人工事件标注 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}

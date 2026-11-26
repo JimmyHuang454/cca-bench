@@ -494,7 +494,7 @@ main(int argc, char* argv[])
 
     std::vector<LinePoint> downCapacityLines;
     LineV2ScenarioData v2Scenario;
-    const bool isLinesProfile = (profile == "lines" || profile == "lines_v2");
+    const bool isLinesProfile = (profile == "lines" || profile == "wired");
     if (profile == "lines")
     {
         NS_ABORT_MSG_IF(lineFile.empty(), "--lineFile CSV path is required for --profile=lines");
@@ -508,9 +508,9 @@ main(int argc, char* argv[])
         bottleneckDelayMs = 0;
         g_warmup = 0;
     }
-    else if (profile == "lines_v2")
+    else if (profile == "wired")
     {
-        NS_ABORT_MSG_IF(lineFile.empty(), "--lineFile CSV path is required for --profile=lines_v2");
+        NS_ABORT_MSG_IF(lineFile.empty(), "--lineFile CSV path is required for --profile=wired");
         NS_ABORT_MSG_IF(defaultDelayMs < 0 || !std::isfinite(defaultDelayMs), "Invalid default delay");
         v2Scenario = ReadLineV2Csv(lineFile, defaultDelayMs);
         g_upCapacity = v2Scenario.up.effectiveCapacity;
@@ -785,13 +785,13 @@ main(int argc, char* argv[])
         g_mmAckGate->SetupLines(g_forwardDevice, downCapacityLines, queueBytes, g_downDelay);
         g_forwardDevice->SetReceiveErrorModel(g_mmAckGate);
     }
-    else if (profile == "lines_v2")
+    else if (profile == "wired")
     {
         g_mmDataGate = CreateObject<MahimahiGate>();
-        g_mmDataGate->SetupLinesV2(g_reverseDevice, v2Scenario.up, queueBytes);
+        g_mmDataGate->SetupLinesV2(g_reverseDevice, v2Scenario.up, queueBytes, true);
         g_reverseDevice->SetReceiveErrorModel(g_mmDataGate);
         g_mmAckGate = CreateObject<MahimahiGate>();
-        g_mmAckGate->SetupLinesV2(g_forwardDevice, v2Scenario.down, queueBytes);
+        g_mmAckGate->SetupLinesV2(g_forwardDevice, v2Scenario.down, queueBytes, false);
         g_forwardDevice->SetReceiveErrorModel(g_mmAckGate);
     }
     else if (profile == "mahimahi")

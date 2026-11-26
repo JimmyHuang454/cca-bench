@@ -11,7 +11,7 @@ TARGET_DIR     := $(RUST_DIR)/target/release
 LISTEN         ?= 0.0.0.0:9527
 SERVER         ?= 127.0.0.1:9527
 PASSWORD       ?= copa-trace-secret
-LINES_V2_DIR   ?= $(REPO_ROOT)/datasets/lines_v2
+DATASETS_DIR   ?= $(REPO_ROOT)/datasets
 DATASET        ?= field_wired
 SCENARIO       ?= live_capture
 DURATION_MS    ?= 10000
@@ -83,7 +83,7 @@ run-server: build-server
 	"$(TARGET_DIR)/trace-server" \
 		--listen "$(LISTEN)" \
 		--password "$(PASSWORD)" \
-		--lines-dir "$(LINES_V2_DIR)"
+		--datasets-dir "$(DATASETS_DIR)"
 
 run-client: build-client
 	"$(TARGET_DIR)/trace-client" \
@@ -142,6 +142,11 @@ build-macos: $(FLUTTER_DIR)/android/app/src/main/AndroidManifest.xml build-rust
 
 run-macos: build-rust
 	cd "$(FLUTTER_DIR)" && flutter run -d macos
+
+run-android: build-android-rust
+	@DEVICE=$$(adb devices | awk 'NR>1 && $$2=="device" {print $$1; exit}'); \
+	if [ -z "$$DEVICE" ]; then echo "No Android device found"; exit 1; fi; \
+	cd "$(FLUTTER_DIR)" && flutter run -d "$$DEVICE"
 
 build-linux: $(FLUTTER_DIR)/android/app/src/main/AndroidManifest.xml build-rust
 	cd "$(FLUTTER_DIR)" && flutter build linux --release

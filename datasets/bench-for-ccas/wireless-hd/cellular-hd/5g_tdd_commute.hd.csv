@@ -1,0 +1,5 @@
+time_ms,tech,ssid,ap_id,freq_mhz,bw_mhz,rssi_dbm,sinr_db,busy_load,bg_users,bg_mode,ap_qdisc,tdd_ul_ratio,ap_queue_pkts,sta_queue_pkts,event,comment
+0,NR_TDD,CELL,PCI_308,3500,100,-76,22,0.18,4,ELASTIC,FQ,0.20,960,420,,地铁进站口早高峰 5G TDD (src=RSRQ; eta_hd=1.00; wake_ms=12.0)
+2500,,,PCI_309,,,-81,18,0.28,3,,,,,,SOFT_HO_HOLD_50MS,地面基站 X2 软切换 (50ms RLC 暂存不丢包)
+5000,LTE_FDD,,PCI_104,1800,20,-88,11,0.35,2,,FQ,,600,300,HARD_HO_FLUSH,进入地下站台 5G 硬回落至 4G LTE (清队丢包)
+8000,,,,,,,,,,,,,,,END,end

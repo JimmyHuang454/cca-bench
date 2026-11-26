@@ -8,6 +8,15 @@ pub const PKT_SATURATION_DATA: u8 = 0x01;
 pub const PKT_DRAIN_DELAY_PROBE: u8 = 0x02;
 pub const PKT_COMPANION_ACK: u8 = 0x03;
 pub const PKT_HEARTBEAT: u8 = 0x04;
+pub const PKT_TDD_DL: u8 = 0x11;
+pub const PKT_TDD_UL: u8 = 0x12;
+pub const PKT_LIGHT_TRAIN: u8 = 0x13;
+pub const PKT_TDD_CONCURRENT: u8 = 0x14;
+
+pub const FLAG_TDD_DL: u8 = 0x01;
+pub const FLAG_TDD_UL: u8 = 0x02;
+pub const FLAG_LIGHT_TRAIN: u8 = 0x04;
+pub const FLAG_TDD_CONCURRENT: u8 = 0x08;
 
 /// Standard 1500-byte MTU IPv4 UDP payload size (1500 - 20 IPv4 - 8 UDP = 1472 bytes).
 pub const MTU_UDP_PAYLOAD_BYTES: usize = 1472;

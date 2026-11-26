@@ -1,0 +1,6 @@
+time_ms,dir,speed,delay_ms,queue_capability,comment
+0,U,6,10,0,"无缓冲 Policer 模式: 每 ms 最多直通 6 包(72 Mbps), 超 speed 直接丢包"
+0,D,20,8,400,下行保持带缓冲路由器: 240 Mbps / 8 ms / 400 包队列
+4000,U,3,,,"Policer 阈值收紧至 3 包/ms(36 Mbps), 仍保持 queue=0"
+8000,U,3,,200,切为带 200 包缓冲整形路由器模式
+12000,B,0,,,周期结束行

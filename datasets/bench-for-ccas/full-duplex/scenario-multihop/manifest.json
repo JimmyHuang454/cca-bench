@@ -1,0 +1,30 @@
+{
+  "group": "scenario-multihop",
+  "description": "Curated multi-hop cascade bottleneck scenarios (wireless/access + WAN/policer)",
+  "scenarios": [
+    {
+      "name": "edge_policer_to_core_router",
+      "hops": [
+        "edge_policer_to_core_router/hop1_policer.csv",
+        "edge_policer_to_core_router/hop2_router.csv"
+      ],
+      "description": "Two-hop cascade: unbuffered edge policer (96 Mbps, q=0) -> buffered core router (48 Mbps, 80 pkts)"
+    },
+    {
+      "name": "wifi_ap_to_wan_bufferbloat",
+      "hops": [
+        "wifi_ap_to_wan_bufferbloat/hop1_wifi6_ap.csv",
+        "wifi_ap_to_wan_bufferbloat/hop2_wan_cpe.csv"
+      ],
+      "description": "Two-hop cascade: Wi-Fi 6 AP (jitter & loss) -> bufferbloated WAN CPE (24-36 Mbps, 2 MB queue)"
+    },
+    {
+      "name": "lte_access_to_isp_policer",
+      "hops": [
+        "lte_access_to_isp_policer/hop1_lte_enb.csv",
+        "lte_access_to_isp_policer/hop2_isp_policer.csv"
+      ],
+      "description": "Two-hop cascade: 4G LTE eNB (handover Hold, 340 pkts) -> unbuffered ISP Policer (48->36 Mbps, q=0)"
+    }
+  ]
+}
