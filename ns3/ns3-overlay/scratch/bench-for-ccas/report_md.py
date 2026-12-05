@@ -448,12 +448,26 @@ def _render_app_details(
 
     is_fct = workload == "fct"
     sd_label = "Slowdown Mean ↓" if is_fct else "Slowdown gmean ↓"
-    lines = [
-        f"### `{workload}` 完整指标明细",
-        "",
-        f"| 场景 | CCA | Goodput ↑ | 完成数 n | {sd_label} | Slowdown P50 ↓ | Slowdown P95 ↓ | QDelay P95 ↓ | 重传率 ↓ | 丢包 (Tail/Pol/Phys) |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
-    ]
+    has_tls = any(
+        is_num(by_ds_cca[(ds, c)].get("tls_hs_p95_ms"))
+        for ds in datasets_order
+        for c in ccas
+        if (ds, c) in by_ds_cca
+    )
+    if has_tls:
+        lines = [
+            f"### `{workload}` 完整指标明细",
+            "",
+            f"| 场景 | CCA | Goodput ↑ | 完成数 n | {sd_label} | Slowdown P50 ↓ | Slowdown P95 ↓ | TLS 握手 P50 ↓ | TLS 握手 P95 ↓ | QDelay P95 ↓ | 重传率 ↓ | 丢包 (Tail/Pol/Phys) |",
+            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+        ]
+    else:
+        lines = [
+            f"### `{workload}` 完整指标明细",
+            "",
+            f"| 场景 | CCA | Goodput ↑ | 完成数 n | {sd_label} | Slowdown P50 ↓ | Slowdown P95 ↓ | QDelay P95 ↓ | 重传率 ↓ | 丢包 (Tail/Pol/Phys) |",
+            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+        ]
 
     for ds in datasets_order:
         grp = [by_ds_cca[(ds, c)] for c in ccas if (ds, c) in by_ds_cca]
@@ -463,6 +477,8 @@ def _render_app_details(
         b_sd = pick_best([_app_slowdown_val(r) for r in grp], False)
         b_sd50 = pick_best([_app_p50_val(r) for r in grp], False)
         b_sd95 = pick_best([_app_slowdown_p95_val(r) for r in grp], False)
+        b_hs50 = pick_best([r.get("tls_hs_p50_ms") for r in grp], False) if has_tls else None
+        b_hs95 = pick_best([r.get("tls_hs_p95_ms") for r in grp], False) if has_tls else None
         b_qd95 = pick_best([r.get("qdelay_p95_ms") for r in grp], False)
         b_retr = pick_best([r.get("retrans_pct") for r in grp], False)
 
@@ -470,20 +486,38 @@ def _render_app_details(
             cnt = r.get("fct_n") if is_fct else r.get("rct_n")
             cnt_str = str(cnt) if cnt is not None else "-"
             drops = f"{r.get('drop_tail', 0)}/{r.get('drop_policer', 0)}/{r.get('drop_phys', 0)}"
-            lines.append(
-                "| {ds} | `{cca}` | {tput} | {cnt} | {sd} | {sd50} | {sd95} | {qd95} | {retr} | {drops} |".format(
-                    ds=_format_dataset_name(ds, ds_meta),
-                    cca=r["cca"],
-                    tput=fmt_rel(r.get("goodput_mbps"), b_tput, 2, True, " Mbps"),
-                    cnt=cnt_str,
-                    sd=fmt_rel(_app_slowdown_val(r), b_sd, 2, False, "×"),
-                    sd50=fmt_rel(_app_p50_val(r), b_sd50, 2, False, "×"),
-                    sd95=fmt_rel(_app_slowdown_p95_val(r), b_sd95, 2, False, "×"),
-                    qd95=fmt_rel(r.get("qdelay_p95_ms"), b_qd95, 2, False, " ms"),
-                    retr=fmt_rel(r.get("retrans_pct"), b_retr, 2, False, "%", " pp"),
-                    drops=drops,
+            if has_tls:
+                lines.append(
+                    "| {ds} | `{cca}` | {tput} | {cnt} | {sd} | {sd50} | {sd95} | {hs50} | {hs95} | {qd95} | {retr} | {drops} |".format(
+                        ds=_format_dataset_name(ds, ds_meta),
+                        cca=r["cca"],
+                        tput=fmt_rel(r.get("goodput_mbps"), b_tput, 2, True, " Mbps"),
+                        cnt=cnt_str,
+                        sd=fmt_rel(_app_slowdown_val(r), b_sd, 2, False, "×"),
+                        sd50=fmt_rel(_app_p50_val(r), b_sd50, 2, False, "×"),
+                        sd95=fmt_rel(_app_slowdown_p95_val(r), b_sd95, 2, False, "×"),
+                        hs50=fmt_rel(r.get("tls_hs_p50_ms"), b_hs50, 2, False, " ms"),
+                        hs95=fmt_rel(r.get("tls_hs_p95_ms"), b_hs95, 2, False, " ms"),
+                        qd95=fmt_rel(r.get("qdelay_p95_ms"), b_qd95, 2, False, " ms"),
+                        retr=fmt_rel(r.get("retrans_pct"), b_retr, 2, False, "%", " pp"),
+                        drops=drops,
+                    )
                 )
-            )
+            else:
+                lines.append(
+                    "| {ds} | `{cca}` | {tput} | {cnt} | {sd} | {sd50} | {sd95} | {qd95} | {retr} | {drops} |".format(
+                        ds=_format_dataset_name(ds, ds_meta),
+                        cca=r["cca"],
+                        tput=fmt_rel(r.get("goodput_mbps"), b_tput, 2, True, " Mbps"),
+                        cnt=cnt_str,
+                        sd=fmt_rel(_app_slowdown_val(r), b_sd, 2, False, "×"),
+                        sd50=fmt_rel(_app_p50_val(r), b_sd50, 2, False, "×"),
+                        sd95=fmt_rel(_app_slowdown_p95_val(r), b_sd95, 2, False, "×"),
+                        qd95=fmt_rel(r.get("qdelay_p95_ms"), b_qd95, 2, False, " ms"),
+                        retr=fmt_rel(r.get("retrans_pct"), b_retr, 2, False, "%", " pp"),
+                        drops=drops,
+                    )
+                )
     lines.append("")
     return lines
 

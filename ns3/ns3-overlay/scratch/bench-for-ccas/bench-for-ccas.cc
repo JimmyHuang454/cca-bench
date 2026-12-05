@@ -3,6 +3,7 @@
 #include "hd-wifi-phy-hop.h"
 #include "lines-link-gate.h"
 #include "lines-parser.h"
+#include "tls-workload.h"
 
 #include "ns3/applications-module.h"
 #include "ns3/core-module.h"
@@ -49,6 +50,12 @@ IsCopaV3Name(const std::string& cc)
     return cc.rfind("copa-auto-v3", 0) == 0 || cc.rfind("copa_auto_v3", 0) == 0;
 }
 
+bool
+IsCopaV4Name(const std::string& cc)
+{
+    return cc.rfind("copa-auto-v4", 0) == 0 || cc.rfind("copa_auto_v4", 0) == 0;
+}
+
 std::string
 ResolveCcTypeName(const std::string& raw)
 {
@@ -61,6 +68,7 @@ ResolveCcTypeName(const std::string& raw)
     if (cc == "newreno") return "ns3::TcpNewReno";
     if (cc == "copa" || cc == "copa-nc" || cc == "copa_nc" || cc == "copa+nosw")
         return "ns3::TcpCopa";
+    if (IsCopaV4Name(cc)) return "ns3::TcpCopaAutoV4";
     if (IsCopaV3Name(cc)) return "ns3::TcpCopaAutoV3";
     if (cc == "copa-auto-v2" || cc == "copa_auto_v2") return "ns3::TcpCopaAutoV2";
     if (cc == "copa-auto" || cc == "copa_auto" || cc == "copa-kernel" || cc == "copa_kernel")
@@ -73,7 +81,37 @@ void
 ConfigureCcDefaults(const std::string& raw)
 {
     const std::string cc = LowerAscii(raw);
-    if (IsCopaV3Name(cc))
+    if (IsCopaV4Name(cc))
+    {
+        const bool modeSwitching =
+            (cc.find("+nosw") == std::string::npos && cc.find("_nc") == std::string::npos &&
+             cc.find("-nc") == std::string::npos);
+        const int32_t jitterUs = (cc.find("_j0") != std::string::npos) ? 0 : -1;
+        uint32_t thetaMilli = 500U;
+        const size_t tpos = cc.find("_theta");
+        if (tpos != std::string::npos)
+        {
+            size_t p = tpos + 6;
+            size_t end = p;
+            while (end < cc.size() && std::isdigit(static_cast<unsigned char>(cc[end])))
+            {
+                ++end;
+            }
+            if (end > p)
+            {
+                const unsigned long parsed = std::stoul(cc.substr(p, end - p));
+                if (parsed >= 10UL && parsed <= 995UL)
+                {
+                    thetaMilli = static_cast<uint32_t>(parsed);
+                }
+            }
+        }
+        Config::SetDefault("ns3::TcpCopaAutoV4::ModeSwitching", BooleanValue(modeSwitching));
+        Config::SetDefault("ns3::TcpCopaAutoV4::JitterUs", IntegerValue(jitterUs));
+        Config::SetDefault("ns3::TcpCopaAutoV4::ThetaMilli", UintegerValue(thetaMilli));
+        Config::SetDefault("ns3::TcpCopaAutoV4::CopaClockUs", UintegerValue(1U));
+    }
+    else if (IsCopaV3Name(cc))
     {
         uint32_t variant = 2U;
         if (cc.rfind("copa-auto-v3a", 0) == 0 || cc.rfind("copa_auto_v3a", 0) == 0)
@@ -1035,6 +1073,7 @@ struct TimeSeriesSampler
     std::vector<HopGateAdapter> hops;
     Ptr<UnifiedTcpReceiver> bulkSink;
     Ptr<FctMultiFlowReceiver> fctSink;
+    Ptr<TlsSessionServer> tlsSink;
     Ptr<PacketSink> revSink;
     std::ofstream out;
     uint64_t lastFwdBytes{0};
@@ -1048,7 +1087,9 @@ struct TimeSeriesSampler
     {
         const double nowS = Simulator::Now().GetSeconds();
         const uint64_t curFwd =
-            (bulkSink ? bulkSink->GetTotalRx() : 0) + (fctSink ? fctSink->GetTotalRx() : 0);
+            (bulkSink ? bulkSink->GetTotalRx() : 0) +
+            (fctSink ? fctSink->GetTotalRx() : 0) +
+            (tlsSink ? tlsSink->GetTotalRx() : 0);
         const uint64_t curRev = revSink ? revSink->GetTotalRx() : 0;
         const double fwdMbps = static_cast<double>(curFwd - lastFwdBytes) * 8.0 / 0.1 / 1e6;
         const double revMbps = static_cast<double>(curRev - lastRevBytes) * 8.0 / 0.1 / 1e6;
@@ -1059,6 +1100,7 @@ struct TimeSeriesSampler
         {
             if (bulkSink) bulkSink->SnapshotWarmup();
             if (fctSink) fctSink->SnapshotWarmup();
+            if (tlsSink) tlsSink->SnapshotWarmup();
             warmupRevBytes = curRev;
             capturedWarmup = true;
         }
@@ -1142,6 +1184,9 @@ main(int argc, char* argv[])
     std::string workloadFile;
     uint32_t reqSizeKB = 64;
     uint32_t reqIntervalMs = 40;
+    uint32_t tlsRecordBytes = 16384;
+    uint32_t tlsCertBytes = 3840;
+    uint32_t tlsVersion = 0;
     double flowRate = 5.0;
     bool bgFlow = true;
     uint32_t seed = 42;
@@ -1160,10 +1205,13 @@ main(int argc, char* argv[])
     cmd.AddValue("hopTraces", "Comma-separated CSV traces for multi-hop cascade (*.hd.csv,*.fd.csv)", hopTraces);
     cmd.AddValue("wirelessEngine", "Wireless engine tier for *.hd.csv: fast | phy", wirelessEngine);
     cmd.AddValue("cca", "Congestion control algorithm (cubic, bbr, vegas, newreno, etc.)", cca);
-    cmd.AddValue("workload", "Workload type: bulk | rct | fct | http2", workload);
+    cmd.AddValue("workload", "Workload type: bulk | rct | fct | http2 | http2_tls13 | http2_tls12 | tls", workload);
     cmd.AddValue("workloadFile", "Trace-driven frame CSV path (time,size) for --workload=http2", workloadFile);
     cmd.AddValue("reqSizeKB", "Request payload size in KiB for --workload=rct", reqSizeKB);
     cmd.AddValue("reqIntervalMs", "Request arrival interval [ms] for --workload=rct", reqIntervalMs);
+    cmd.AddValue("tlsRecordBytes", "Max TLS record plaintext payload [B] for --workload=http2_tls*", tlsRecordBytes);
+    cmd.AddValue("tlsCertBytes", "TLS ServerHello+Cert flight size [B] for --workload=http2_tls*", tlsCertBytes);
+    cmd.AddValue("tlsVersion", "TLS version (12 or 13; 0=auto from workload)", tlsVersion);
     cmd.AddValue("flowRate", "Mean flow arrival rate [flows/s] for --workload=fct", flowRate);
     cmd.AddValue("bgFlow", "Include 1 competing background elephant TCP flow in --workload=fct", bgFlow);
     cmd.AddValue("seed", "Deterministic RNG seed for FCT and ns-3 RngSeedManager", seed);
@@ -1185,7 +1233,15 @@ main(int argc, char* argv[])
     const std::string wl = LowerAscii(workload);
     const bool rctMode = (wl == "rct");
     const bool fctMode = (wl == "fct");
-    const bool http2Mode = (wl == "http2" || wl == "http2_rr" || wl == "http2_srpt" || wl == "app");
+    const bool tls12Named = (wl == "http2_tls12" || wl == "tls12" || wl == "https12");
+    const bool tls13Named =
+        (wl == "http2_tls13" || wl == "tls13" || wl == "tls" || wl == "https" || wl == "http2_tls");
+    const bool tlsMode = (tls12Named || tls13Named);
+    const bool http2Mode =
+        (wl == "http2" || wl == "http2_plain" || wl == "h2c" || wl == "http2_rr" ||
+         wl == "http2_srpt" || wl == "app");
+    const uint32_t effTlsVersion =
+        (tlsVersion == 12U || tlsVersion == 13U) ? tlsVersion : (tls12Named ? 12U : 13U);
 
     std::vector<double> traceArrSec;
     std::vector<uint32_t> traceSizes;
@@ -1423,10 +1479,19 @@ main(int argc, char* argv[])
     fctLedger.phaseFrac = phaseFrac;
     fctLedger.warmupS = warmupS;
 
+    TlsLedger tlsLedger;
+    tlsLedger.hops = &parsedHops;
+    tlsLedger.loopTrace = loopTrace;
+    tlsLedger.phaseFrac = phaseFrac;
+    tlsLedger.warmupS = warmupS;
+    tlsLedger.tlsRecordBytes = std::max(512U, tlsRecordBytes);
+    tlsLedger.tlsVersion = effTlsVersion;
+
     Ptr<UnifiedTcpReceiver> bulkSink = nullptr;
     Ptr<FctMultiFlowReceiver> fctSink = nullptr;
+    Ptr<TlsSessionServer> tlsSink = nullptr;
 
-    if (!fctMode || bgFlow)
+    if (!tlsMode && (!fctMode || bgFlow))
     {
         const uint16_t fwdPort = 5001;
         const bool trackFrames = (rctMode || http2Mode);
@@ -1459,6 +1524,26 @@ main(int argc, char* argv[])
         clientNode->AddApplication(fwdSender);
         fwdSender->SetStartTime(Seconds(0.1));
         fwdSender->SetStopTime(stopTime);
+    }
+
+    if (tlsMode)
+    {
+        const uint16_t tlsPort = 5005;
+        tlsSink = CreateObject<TlsSessionServer>();
+        tlsSink->Setup(tlsPort, warmupS, &tlsLedger);
+        serverNode->AddApplication(tlsSink);
+        tlsSink->SetStartTime(Seconds(0.0));
+        tlsSink->SetStopTime(stopTime);
+
+        Ptr<TlsSessionClient> tlsClient = CreateObject<TlsSessionClient>();
+        tlsClient->Setup(InetSocketAddress(serverIp, tlsPort),
+                         GenerateTlsSessions(durationS, seed, tlsCertBytes, effTlsVersion),
+                         stopTime,
+                         &tlsLedger,
+                         [&tcpStats](Ptr<Socket> s) { tcpStats.AttachSocket(s); });
+        clientNode->AddApplication(tlsClient);
+        tlsClient->SetStartTime(Seconds(0.0));
+        tlsClient->SetStopTime(stopTime);
     }
 
     if (fctMode)
@@ -1504,6 +1589,7 @@ main(int argc, char* argv[])
     sampler.hops = hopGates;
     sampler.bulkSink = bulkSink;
     sampler.fctSink = fctSink;
+    sampler.tlsSink = tlsSink;
     sampler.revSink = revSink;
     sampler.warmupS = warmupS;
     sampler.stopAt = stopTime;
@@ -1520,7 +1606,8 @@ main(int argc, char* argv[])
     const double measureS = std::max(0.1, durationS - warmupS);
     const uint64_t fwdBytes =
         (bulkSink ? (bulkSink->GetTotalRx() - bulkSink->GetWarmupRx()) : 0) +
-        (fctSink ? (fctSink->GetTotalRx() - fctSink->GetWarmupRx()) : 0);
+        (fctSink ? (fctSink->GetTotalRx() - fctSink->GetWarmupRx()) : 0) +
+        (tlsSink ? (tlsSink->GetTotalRx() - tlsSink->GetWarmupRx()) : 0);
     const double fwdGoodputMbps = static_cast<double>(fwdBytes) * 8.0 / measureS / 1e6;
     double revGoodputMbps = 0.0;
     if (duplex && revSink)
@@ -1601,6 +1688,18 @@ main(int argc, char* argv[])
                   << "/" << Percentile(rctLedger.rctSlowdown, 0.99)
                   << ",gmean=" << GeoMeanVal(rctLedger.rctSlowdown) << ")";
     }
+    if (tlsMode)
+    {
+        std::cout << " rct(" << Percentile(tlsLedger.rctMs, 0.50)
+                  << "/" << Percentile(tlsLedger.rctMs, 0.95)
+                  << "/" << Percentile(tlsLedger.rctMs, 0.99)
+                  << ",n=" << tlsLedger.rctMs.size() << ")"
+                  << " rct_slowdown(" << MeanVal(tlsLedger.rctSlowdown)
+                  << "/" << Percentile(tlsLedger.rctSlowdown, 0.50)
+                  << "/" << Percentile(tlsLedger.rctSlowdown, 0.95)
+                  << "/" << Percentile(tlsLedger.rctSlowdown, 0.99)
+                  << ",gmean=" << GeoMeanVal(tlsLedger.rctSlowdown) << ")";
+    }
     if (fctMode)
     {
         std::cout << " fct_slowdown(mean=" << MeanVal(fctLedger.allSlowdown)
@@ -1610,6 +1709,27 @@ main(int argc, char* argv[])
                   << ",n=" << fctLedger.allSlowdown.size() << ")";
     }
     std::cout << std::endl;
+
+    if (tlsMode)
+    {
+        const double wireMb = static_cast<double>(tlsLedger.totalWireBytes) / 1e6;
+        const double ohPct =
+            (tlsLedger.totalWireBytes > 0)
+                ? (100.0 * static_cast<double>(tlsLedger.totalOverheadBytes) /
+                   static_cast<double>(tlsLedger.totalWireBytes))
+                : 0.0;
+        std::cout << std::fixed << std::setprecision(2)
+                  << "  TLS_STATS:"
+                  << " tls=" << (effTlsVersion == 12U ? "1.2" : "1.3")
+                  << " handshakes(n=" << tlsLedger.hsMs.size()
+                  << ",p50=" << Percentile(tlsLedger.hsMs, 0.50)
+                  << ",p95=" << Percentile(tlsLedger.hsMs, 0.95)
+                  << ",p99=" << Percentile(tlsLedger.hsMs, 0.99) << ")"
+                  << " records(n=" << tlsLedger.totalRecords
+                  << ",wire_mb=" << wireMb
+                  << ",overhead_pct=" << ohPct << "%)"
+                  << std::endl;
+    }
 
     if (fctMode)
     {

@@ -42,19 +42,23 @@ from typing import Any
 # 1. Congestion Control Algorithms to compare
 #    Supported by bench-for-ccas: cubic, bbr, bbr2, bbr3, vegas, newreno,
 #    copa, copa-nc, copa-auto-v3 (and v3a/v3b, -nc), copa-auto-v2, copa-auto, mortise_copa
-CCAS: list[str] = ["cubic", "bbr", "copa", "copa-nc", "copa-auto-v3", "copa-auto-v3-nc"]
+CCAS: list[str] = ["cubic", "bbr", "copa", "copa-nc", "copa-auto-v3", "copa-auto-v3-nc","copa-auto-v4", "copa-auto-v4-nc"]
 
 # 2. Workloads to run on each dataset
 #    Supported:
-#      - "bulk"  : long-lived saturated TCP (evaluates Normalized Power)
-#      - "http2" : trace-driven HTTP/2 multiplexed frames (evaluates RCT & Slowdown)
-#      - "fct"   : Poisson mixed-size short/long flows + optional background
-#      - "rct"   : fixed-size periodic request/frame completions
-WORKLOADS: list[str] = ["bulk", "http2", "app"]
+#      - "bulk"        : long-lived saturated TCP (evaluates Normalized Power)
+#      - "http2"       : plaintext HTTP/2 multiplexed frames (`http2_plain` / `h2c`, evaluates RCT & Slowdown)
+#      - "http2_tls13" : HTTP/2 over TLS 1.3 (2-RTT TCP+TLS handshake, +22 B AEAD record overhead)
+#      - "http2_tls12" : HTTP/2 over TLS 1.2 (3-RTT TCP+TLS handshake, +29 B AES-GCM record overhead)
+#      - "fct"         : Poisson mixed-size short/long flows + optional background
+#      - "rct"         : fixed-size periodic request/frame completions
+WORKLOADS: list[str] = ["bulk", "http2", "http2_tls13", "http2_tls12", "app"]
 
 # 3. Default trace files for trace-driven workloads
 WORKLOAD_FILES: dict[str, str] = {
     "http2": "datasets/workloads/http2_mux_rr.csv",
+    "http2_plain": "datasets/workloads/http2_mux_rr.csv",
+    "h2c": "datasets/workloads/http2_mux_rr.csv",
     "http2_rr": "datasets/workloads/http2_mux_rr.csv",
     "http2_srpt": "datasets/workloads/http2_mux_srpt.csv",
     "websearch": "datasets/workloads/websearch.csv",
@@ -62,6 +66,7 @@ WORKLOAD_FILES: dict[str, str] = {
 }
 
 TRACE_WORKLOADS = set(WORKLOAD_FILES.keys()) | {"app"}
+TLS_WORKLOADS = {"tls", "tls13", "tls12", "https", "https12", "http2_tls", "http2_tls13", "http2_tls12"}
 
 # 4. Dataset root & selection (single root; full-duplex + wireless-hd)
 #    All datasets live under DATASET_ROOT (`--list-datasets` shows all choices):
@@ -78,8 +83,9 @@ TRACE_WORKLOADS = set(WORKLOAD_FILES.keys()) | {"app"}
 DATASET_ROOT: str = "datasets/bench-for-ccas"
 SELECTED_DATASETS: list[str] = [
     # "full-duplex/scenario-wireless",
+    "full-duplex/mahimahi",
     # "full-duplex/lumos",
-    "wireless-hd/wifi-hd + full-duplex/pantheon",
+    # "wireless-hd/wifi-hd + full-duplex/pantheon",
     # "wireless-hd/wifi-hd/home_wifi_living_to_bedroom.hd.csv + full-duplex/pantheon",
 ]
 
@@ -99,9 +105,11 @@ SIM_PARAMS: dict[str, Any] = {
     "flow_rate": 5.0,         # Poisson arrival rate (flows/s) when workload="fct"
     "bg_flow": True,          # Include 1 persistent background bulk flow in FCT mode
     "seed": 42,               # Base RNG seed (incremented per repeat)
-    # RCT workload knobs
+    # RCT / TLS workload knobs
     "req_size_kb": 64,        # Request/frame size in KB when workload="rct"
     "req_interval_ms": 40,    # Request inter-arrival period in ms when workload="rct"
+    "tls_record_bytes": 16384,# Max TLS 1.3 record plaintext payload [B] when workload="tls"
+    "tls_cert_bytes": 3840,   # TLS 1.3 ServerHello+Cert flight size [B] when workload="tls"
     # Runner behavior
     "auto_build": False,      # Run `./ns3 build bench-for-ccas` before executing
     "output_dir": "results/bench-for-ccas",  # Root output dir; each dataset writes to <output_dir>/<dataset>/
@@ -174,6 +182,12 @@ RE_HOP_ITEM = re.compile(
     r"policer=(?P<policer>\d+),phys=(?P<phys>\d+)\)"
 )
 
+RE_TLS_STATS = re.compile(
+    r"TLS_STATS:(?:\s+tls=(?P<tls_ver>\S+))?\s+"
+    r"handshakes\(n=(?P<hs_n>\d+),p50=(?P<hs_p50>[0-9.]+),p95=(?P<hs_p95>[0-9.]+),p99=(?P<hs_p99>[0-9.]+)\)\s+"
+    r"records\(n=(?P<rec_n>\d+),wire_mb=[0-9.]+,overhead_pct=(?P<oh_pct>[0-9.]+)%\)"
+)
+
 METRIC_COLUMNS = [
     "goodput_mbps",
     "rev_goodput_mbps",
@@ -222,6 +236,12 @@ METRIC_COLUMNS = [
     "rct_slowdown_p95",
     "rct_slowdown_p99",
     "rct_slowdown_gmean",
+    "tls_hs_n",
+    "tls_hs_p50_ms",
+    "tls_hs_p95_ms",
+    "tls_hs_p99_ms",
+    "tls_records_n",
+    "tls_overhead_pct",
     "wall_time_s",
 ]
 
@@ -259,6 +279,8 @@ COUNT_FIELDS = {
     "fct_med_n",
     "fct_large_n",
     "rct_n",
+    "tls_hs_n",
+    "tls_records_n",
 }
 
 FOUR_DEC_FIELDS = {"util", "norm_power_mean", "norm_power_p95"}
@@ -886,6 +908,7 @@ def parse_bench_stdout(stdout: str) -> dict[str, Any]:
     result_line = ""
     buckets_line = ""
     hops_line = ""
+    tls_line = ""
 
     for raw in stdout.splitlines():
         line = raw.strip()
@@ -895,6 +918,8 @@ def parse_bench_stdout(stdout: str) -> dict[str, Any]:
             buckets_line = line
         elif line.startswith("HOPS:"):
             hops_line = line
+        elif line.startswith("TLS_STATS:"):
+            tls_line = line
 
     if not result_line:
         raise ValueError(f"Missing RESULT line in bench-for-ccas stdout:\n{stdout}")
@@ -956,6 +981,12 @@ def parse_bench_stdout(stdout: str) -> dict[str, Any]:
         "rct_slowdown_p95": None,
         "rct_slowdown_p99": None,
         "rct_slowdown_gmean": None,
+        "tls_hs_n": None,
+        "tls_hs_p50_ms": None,
+        "tls_hs_p95_ms": None,
+        "tls_hs_p99_ms": None,
+        "tls_records_n": None,
+        "tls_overhead_pct": None,
         "per_hop": [],
     }
 
@@ -1001,6 +1032,17 @@ def parse_bench_stdout(stdout: str) -> dict[str, Any]:
             }
             for hm in RE_HOP_ITEM.finditer(hops_line)
         ]
+
+    if tls_line:
+        m_t = RE_TLS_STATS.search(tls_line)
+        if not m_t:
+            raise ValueError(f"Failed to parse TLS_STATS line:\n{tls_line}")
+        parsed["tls_hs_n"] = int(m_t.group("hs_n"))
+        parsed["tls_hs_p50_ms"] = float(m_t.group("hs_p50"))
+        parsed["tls_hs_p95_ms"] = float(m_t.group("hs_p95"))
+        parsed["tls_hs_p99_ms"] = float(m_t.group("hs_p99"))
+        parsed["tls_records_n"] = int(m_t.group("rec_n"))
+        parsed["tls_overhead_pct"] = float(m_t.group("oh_pct"))
 
     return parsed
 
@@ -1066,6 +1108,13 @@ def run_single_case(
             [
                 f"--reqSizeKB={params['req_size_kb']}",
                 f"--reqIntervalMs={params['req_interval_ms']}",
+            ]
+        )
+    elif workload.lower() in TLS_WORKLOADS:
+        cmd.extend(
+            [
+                f"--tlsRecordBytes={params['tls_record_bytes']}",
+                f"--tlsCertBytes={params['tls_cert_bytes']}",
             ]
         )
 
@@ -1318,7 +1367,8 @@ def compute_overall_by_cca(
         workload_rankings = compute_workload_rankings(agg_records, ccas)
 
     all_bulk_rows = [r for r in agg_records if r["workload"] == "bulk"]
-    all_app_rows = [r for r in agg_records if r["workload"].lower() in TRACE_WORKLOADS]
+    app_wls = TRACE_WORKLOADS | TLS_WORKLOADS
+    all_app_rows = [r for r in agg_records if r["workload"].lower() in app_wls]
     if not all_app_rows:
         all_app_rows = [r for r in agg_records if r["workload"] in ("fct", "rct")]
 
@@ -1574,7 +1624,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--workloads",
-        help="Comma-separated workload list (bulk,http2,http2_srpt,rct,fct) overriding WORKLOADS.",
+        help="Comma-separated workload list (bulk,http2,http2_tls13,http2_tls12,http2_srpt,rct,fct) overriding WORKLOADS.",
     )
     parser.add_argument(
         "--workload-file",
@@ -1593,6 +1643,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, help="Override base RNG seed.")
     parser.add_argument("--req-size-kb", type=int, help="Override RCT request size in KB.")
     parser.add_argument("--req-interval-ms", type=int, help="Override RCT interval in ms.")
+    parser.add_argument("--tls-record-bytes", type=int, help="Override max TLS 1.3 plaintext record size in B.")
+    parser.add_argument("--tls-cert-bytes", type=int, help="Override TLS 1.3 ServerHello+Cert size in B.")
     parser.add_argument(
         "--wireless-engine",
         choices=["fast", "phy"],
@@ -1852,6 +1904,10 @@ def main(argv: list[str] | None = None) -> int:
         params["req_size_kb"] = args.req_size_kb
     if args.req_interval_ms is not None:
         params["req_interval_ms"] = args.req_interval_ms
+    if args.tls_record_bytes is not None:
+        params["tls_record_bytes"] = args.tls_record_bytes
+    if args.tls_cert_bytes is not None:
+        params["tls_cert_bytes"] = args.tls_cert_bytes
     params["wireless_engine_cli"] = args.wireless_engine
     if args.wireless_engine is not None:
         params["wireless_engine"] = args.wireless_engine

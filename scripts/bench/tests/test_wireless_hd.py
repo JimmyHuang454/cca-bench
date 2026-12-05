@@ -584,6 +584,114 @@ class TestWirelessHalfDuplex(unittest.TestCase):
         self.assertIn("`wireless-hd/wifi-hd/home_wifi_living_to_bedroom` to `aws_korea_to_china`", pantheon_md)
         self.assertNotIn("home_wifi_living_to_bedroom_then_aws_korea_to_china", pantheon_md)
 
+    def test_08_tls_workload_handshake_records_and_wireless(self) -> None:
+        fiber = HD_SAMPLES_DIR / "home_100m_fiber.fd.csv"
+        wifi = HD_SAMPLES_DIR / "home_wifi_living_to_bedroom.hd.csv"
+
+        def run_tls(
+            hop_traces: str,
+            workload: str = "http2_tls13",
+            engine: str = "fast",
+            cca: str = "bbr",
+            rec_bytes: int = 16384,
+        ) -> dict[str, Any]:
+            cmd = [
+                str(self.binary),
+                f"--hopTraces={hop_traces}",
+                f"--wirelessEngine={engine}",
+                f"--cca={cca}",
+                f"--workload={workload}",
+                "--durationS=8.0",
+                "--warmupS=1.0",
+                "--loop=1",
+                f"--tlsRecordBytes={rec_bytes}",
+                "--tlsCertBytes=3840",
+                "--seed=1",
+                "--run=1",
+            ]
+            res = subprocess.run(
+                cmd, cwd=str(NS3_ROOT), capture_output=True, text=True, timeout=180
+            )
+            if res.returncode != 0:
+                raise AssertionError(
+                    f"TLS bench failed (rc={res.returncode}): {' '.join(cmd)}\n"
+                    f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+                )
+            return run_bench.parse_bench_stdout(res.stdout)
+
+        # 1. Wired HTTP/2 + TLS 1.3 vs TLS 1.2: 2-RTT vs 3-RTT handshake and 22 B vs 29 B record overhead
+        tls13_16k = run_tls(str(fiber), workload="http2_tls13", engine="fast", cca="bbr", rec_bytes=16384)
+        self.assertGreaterEqual(tls13_16k["tls_hs_n"], 2)
+        self.assertGreaterEqual(tls13_16k["tls_hs_p50_ms"], 2.0 * tls13_16k["base_rtt_ms"] * 0.85)
+        self.assertGreater(tls13_16k["tls_records_n"], 0)
+        self.assertGreater(tls13_16k["tls_overhead_pct"], 0.0)
+        self.assertGreaterEqual(tls13_16k["rct_n"], 10)
+        self.assertGreaterEqual(tls13_16k["rct_slowdown_gmean"], 1.0)
+
+        tls12_16k = run_tls(str(fiber), workload="http2_tls12", engine="fast", cca="bbr", rec_bytes=16384)
+        self.assertGreaterEqual(tls12_16k["tls_hs_n"], 2)
+        self.assertGreaterEqual(tls12_16k["tls_hs_p50_ms"], 3.0 * tls12_16k["base_rtt_ms"] * 0.85)
+        self.assertGreater(tls12_16k["tls_hs_p50_ms"], tls13_16k["tls_hs_p50_ms"] * 1.25)
+        self.assertGreater(tls12_16k["tls_overhead_pct"], tls13_16k["tls_overhead_pct"])
+        self.assertGreaterEqual(tls12_16k["rct_n"], 10)
+
+        # 2. Smaller TLS record size must produce strictly more TLS records & overhead %
+        tls13_4k = run_tls(str(fiber), workload="http2_tls13", engine="fast", cca="bbr", rec_bytes=4096)
+        self.assertGreater(tls13_4k["tls_records_n"], tls13_16k["tls_records_n"])
+        self.assertGreater(tls13_4k["tls_overhead_pct"], tls13_16k["tls_overhead_pct"])
+
+        # 3. Wireless + Fiber TLS 1.3 & TLS 1.2 on fast/phy engines
+        for wl in ("http2_tls13", "http2_tls12"):
+            for eng in ("fast", "phy"):
+                mixed = run_tls(f"{wifi},{fiber}", workload=wl, engine=eng, cca="bbr", rec_bytes=16384)
+                self.assertGreater(mixed["goodput_mbps"], 0.5)
+                self.assertGreaterEqual(mixed["tls_hs_n"], 2)
+                self.assertGreater(mixed["rct_n"], 0)
+
+        # 4. End-to-end run_bench.py comparing plaintext http2 vs http2_tls13 vs http2_tls12
+        with tempfile.TemporaryDirectory(prefix="hd_tls_bench_") as tmp:
+            out_dir = Path(tmp) / "out"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(BENCH_OVERLAY_DIR / "run_bench.py"),
+                    "--datasets", "wireless-hd/mixed-multihop:home_wifi_to_fiber",
+                    "--workloads", "http2,http2_tls13,http2_tls12",
+                    "--ccas", "cubic,bbr",
+                    "--repeats", "1",
+                    "--duration", "8.0",
+                    "--warmup", "1.0",
+                    "--out-dir", str(out_dir),
+                ],
+                cwd=str(REPO_ROOT / "ns3"),
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg=f"run_bench.py http2+tls failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            sjson = out_dir / "mixed-multihop" / "summary.json"
+            smd = out_dir / "mixed-multihop" / "summary.md"
+            self.assertTrue(sjson.is_file())
+            self.assertTrue(smd.is_file())
+            payload = json.loads(sjson.read_text(encoding="utf-8"))
+            self.assertEqual(len(payload["results"]), 6)
+            by_wl = {r["workload"]: r for r in payload["results"]}
+            self.assertIn("http2", by_wl)
+            self.assertIsNone(by_wl["http2"]["tls_hs_p95_ms"])
+            for twl in ("http2_tls13", "http2_tls12"):
+                self.assertIn(twl, by_wl)
+                self.assertIsNotNone(by_wl[twl]["tls_hs_p95_ms"])
+                self.assertGreater(by_wl[twl]["tls_records_n"], 0)
+            md_txt = smd.read_text(encoding="utf-8")
+            self.assertIn("### `http2` 完整指标明细", md_txt)
+            self.assertIn("### `http2_tls13` 完整指标明细", md_txt)
+            self.assertIn("### `http2_tls12` 完整指标明细", md_txt)
+            self.assertIn("TLS 握手 P95", md_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
