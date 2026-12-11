@@ -271,10 +271,11 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
 
   final _serverCtrl = TextEditingController(text: '127.0.0.1:9527');
   final _passwordCtrl = TextEditingController(text: 'copa-trace-secret');
-  final _datasetCtrl = TextEditingController(text: 'field_mobile');
-  final _scenarioCtrl = TextEditingController(text: '5g_sa_outdoor');
+  final _datasetCtrl = TextEditingController(text: 'field_wifi');
+  final _scenarioCtrl = TextEditingController(text: 'room_walk');
   final _durationSecCtrl = TextEditingController(text: '60');
   final _maxRateMbpsCtrl = TextEditingController(text: '100');
+  final _ntpServerCtrl = TextEditingController(text: 'ntp.aliyun.com:123');
   final _customNoteCtrl = TextEditingController();
 
   bool _obscurePassword = true;
@@ -284,9 +285,22 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   List<MapEntry<String, String>> _interfaces = [];
   String _selectedBindIp = '';
   String _selectedPresetTag = 'WiFi_room_walk';
-  /// 'wireless' (datasets/wireless/) | 'wired' (datasets/wired/)
+  /// 'wireless' (datasets/wireless/.../*.hd.csv) | 'wired' (datasets/wired/.../*.fd.csv)
   String _selectedCaptureMode = 'wireless';
   String _lastRadioKpi = '';
+
+  // Stage 0 Clock Calibration & Wireless Collection Options (plan.md)
+  bool _clockSyncQuickMode = false;
+  bool _autoTriggerTdd = true;
+  bool _enableGwProbe = true;
+  bool _enableRootIw = false;
+  ClockSyncStatusModel _clockStatus = const ClockSyncStatusModel();
+  Timer? _clockPollTimer;
+
+  // Android native permission & device health state
+  bool _androidAllPermsGranted = true;
+  bool _androidPermChecked = false;
+  String _androidGatewayIp = '';
 
   // Live parsed wireless radio telemetry (used when _selectedCaptureMode == 'wireless')
   bool _hasLiveRadioSample = false;
@@ -294,6 +308,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   String _liveSsid = '';
   String _liveApId = '--';
   int _liveFreqMhz = 0;
+  int _liveBwMhz = 0;
   double _liveRssiDbm = -65.0;
   double _liveRsrqDb = -3.0;
   double _liveSinrDb = 25.0;
@@ -301,7 +316,19 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   double _liveRxPhyMbps = 0.0;
   int _liveObssCount = 0;
   int _liveQbssUtilPct = -1;
+  int _liveStaCnt = -1;
+  int _liveCcaPct = -1;
+  double _liveGwRttMs = -1.0;
+  double _liveGwP10Ms = -1.0;
+  double _liveGwP90Ms = -1.0;
+  int _liveCqi = -1;
   int _liveHandoverCount = 0;
+
+  // Event-triggered TDD anchor tracking (plan.md: AP/tech/bw switch or |dRSSI|>=10 or |dBusy|>=25%)
+  int _lastAutoTddMs = -10000;
+  double _tddAnchorRssi = -65.0;
+  double _tddAnchorBusyPct = 0.0;
+  bool _hasTddAnchor = false;
 
   Timer? _pollTimer;
   Timer? _saveDebounce;
@@ -342,10 +369,15 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
       _scenarioCtrl,
       _durationSecCtrl,
       _maxRateMbpsCtrl,
+      _ntpServerCtrl,
     ]) {
       ctrl.addListener(_schedulePersistFormPrefs);
     }
     _refreshNetworkInterfaces();
+    _startClockStatusPolling();
+    if (Platform.isAndroid) {
+      _checkAndroidPermissions();
+    }
   }
 
   @override
@@ -364,9 +396,14 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     _scenarioCtrl.text = p.scenario;
     _durationSecCtrl.text = p.durationSec;
     _maxRateMbpsCtrl.text = p.maxRateMbps;
+    _ntpServerCtrl.text = p.ntpServer;
     _selectedBindIp = p.bindIp;
     _selectedPresetTag = p.presetTag;
     _selectedCaptureMode = p.captureMode == 'wired' ? 'wired' : 'wireless';
+    _clockSyncQuickMode = p.clockSyncQuickMode;
+    _autoTriggerTdd = p.autoTriggerTdd;
+    _enableGwProbe = p.enableGwProbe;
+    _enableRootIw = p.enableRootIw;
   }
 
   void _schedulePersistFormPrefs() {
@@ -388,6 +425,11 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
         bindIp: _selectedBindIp,
         presetTag: _selectedPresetTag,
         captureMode: _selectedCaptureMode,
+        ntpServer: _ntpServerCtrl.text.trim(),
+        clockSyncQuickMode: _clockSyncQuickMode,
+        autoTriggerTdd: _autoTriggerTdd,
+        enableGwProbe: _enableGwProbe,
+        enableRootIw: _enableRootIw,
       ),
     );
   }
@@ -395,15 +437,111 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _clockPollTimer?.cancel();
     _saveDebounce?.cancel();
+    if (Platform.isAndroid) {
+      _platformKpiChannel.invokeMethod('stopGwProbe').catchError((_) {});
+    }
     _serverCtrl.dispose();
     _passwordCtrl.dispose();
     _datasetCtrl.dispose();
     _scenarioCtrl.dispose();
     _durationSecCtrl.dispose();
     _maxRateMbpsCtrl.dispose();
+    _ntpServerCtrl.dispose();
     _customNoteCtrl.dispose();
     super.dispose();
+  }
+
+  String _traceExtForMode(String mode) => mode == 'wireless' ? '.hd.csv' : '.fd.csv';
+
+  void _startClockStatusPolling() {
+    _clockPollTimer?.cancel();
+    _clockPollTimer = Timer.periodic(const Duration(milliseconds: 600), (_) {
+      final b = _bridge;
+      if (b == null || !b.supportsClockSync || !mounted) return;
+      final st = b.pollClockSync();
+      if (st.running ||
+          st.level != _clockStatus.level ||
+          st.enabled != _clockStatus.enabled ||
+          st.expired != _clockStatus.expired ||
+          st.roundsDone != _clockStatus.roundsDone ||
+          st.error != _clockStatus.error ||
+          (st.isCalibrated && (st.ageSec - _clockStatus.ageSec).abs() >= 10.0)) {
+        setState(() => _clockStatus = st);
+      }
+    });
+  }
+
+  void _startClockCalibration() {
+    final b = _bridge;
+    if (b == null || !b.supportsClockSync) return;
+    _persistFormNow();
+    final rc = b.startClockSync(
+      ntpServer: _ntpServerCtrl.text.trim(),
+      quickMode: _clockSyncQuickMode,
+    );
+    if (rc == 0) {
+      setState(() => _clockStatus = b.pollClockSync());
+      _appendEventLog(
+        'NTP',
+        _clockSyncQuickMode
+            ? i18n.t('开始快速仅校偏移 (10s)', 'Started quick offset-only sync (10s)')
+            : i18n.t('开始标准联合校时 (180s 偏移+晶振频偏)',
+                'Started standard joint offset+skew sync (180s)'),
+      );
+    }
+  }
+
+  void _cancelClockCalibration() {
+    _bridge?.cancelClockSync();
+    if (_bridge != null) {
+      setState(() => _clockStatus = _bridge!.pollClockSync());
+    }
+  }
+
+  void _toggleClockSyncEnabled(bool enabled) {
+    _bridge?.setClockSyncEnabled(enabled);
+    if (_bridge != null) {
+      setState(() => _clockStatus = _bridge!.pollClockSync());
+    }
+  }
+
+  Future<void> _checkAndroidPermissions() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final res =
+          await _platformKpiChannel.invokeMethod<Map>('checkPermissions');
+      if (res != null && mounted) {
+        setState(() {
+          _androidPermChecked = true;
+          _androidAllPermsGranted = res['allGranted'] == true;
+          _androidGatewayIp = (res['gatewayIp'] as String?) ?? '';
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _requestAndroidPermissions() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final res =
+          await _platformKpiChannel.invokeMethod<Map>('requestPermissions');
+      if (res != null && mounted) {
+        setState(() {
+          _androidPermChecked = true;
+          _androidAllPermsGranted = res['allGranted'] == true;
+          _androidGatewayIp = (res['gatewayIp'] as String?) ?? '';
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openAndroidDeveloperSettings() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _platformKpiChannel.invokeMethod('openDeveloperSettings');
+    } catch (_) {}
   }
 
   Future<void> _refreshNetworkInterfaces() async {
@@ -444,6 +582,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     final newSsid = kv['ssid'] ?? '';
     final newApId = kv['id'] ?? _liveApId;
     final newFreq = int.tryParse(kv['freq'] ?? '') ?? _liveFreqMhz;
+    final newBw = int.tryParse(kv['bw'] ?? '') ?? _liveBwMhz;
     final newRssi = double.tryParse(kv['rssi'] ?? '') ?? _liveRssiDbm;
     final newRsrq = double.tryParse(kv['rsrq'] ?? '') ?? _liveRsrqDb;
     final newSinr = double.tryParse(kv['sinr'] ?? '') ?? _liveSinrDb;
@@ -451,16 +590,24 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     final newRx = double.tryParse(kv['rx_mbps'] ?? '') ?? _liveRxPhyMbps;
     final newObss = int.tryParse(kv['obss'] ?? '') ?? 0;
     final newQbss = int.tryParse(kv['qbss'] ?? '') ?? -1;
+    final newStaCnt = int.tryParse(kv['sta_cnt'] ?? '') ?? -1;
+    final newCca = int.tryParse(kv['cca'] ?? '') ?? -1;
+    final newGwRtt = double.tryParse(kv['gw_rtt'] ?? '') ?? -1.0;
+    final newGwP10 = double.tryParse(kv['gw_p10'] ?? '') ?? -1.0;
+    final newGwP90 = double.tryParse(kv['gw_p90'] ?? '') ?? -1.0;
+    final newCqi = int.tryParse(kv['cqi'] ?? '') ?? -1;
 
     final switched = _hasLiveRadioSample &&
         ((newApId != _liveApId && newApId.isNotEmpty) ||
-            (newTech != _liveTech && newTech.isNotEmpty));
+            (newTech != _liveTech && newTech.isNotEmpty) ||
+            (newBw > 0 && _liveBwMhz > 0 && newBw != _liveBwMhz));
 
     _hasLiveRadioSample = true;
     _liveTech = newTech;
     _liveSsid = newSsid;
     _liveApId = newApId;
     _liveFreqMhz = newFreq;
+    _liveBwMhz = newBw;
     _liveRssiDbm = newRssi;
     _liveRsrqDb = newRsrq;
     _liveSinrDb = newSinr;
@@ -468,15 +615,56 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     _liveRxPhyMbps = newRx;
     _liveObssCount = newObss;
     _liveQbssUtilPct = newQbss;
+    _liveStaCnt = newStaCnt;
+    _liveCcaPct = newCca;
+    _liveGwRttMs = newGwRtt;
+    _liveGwP10Ms = newGwP10;
+    _liveGwP90Ms = newGwP90;
+    _liveCqi = newCqi;
     if (switched) {
       _liveHandoverCount++;
+    }
+
+    // Event-triggered TDD micro-calibration (plan.md lines 436-440):
+    // Trigger on ap_id/tech/bw switch, |dRSSI| >= 10 dB, or |dBusy| >= 25% (8 s cooldown)
+    if (_telemetry.running &&
+        _selectedCaptureMode == 'wireless' &&
+        _autoTriggerTdd) {
+      final qdEst = math.max(0.0, _telemetry.rttMs - _telemetry.baseRttMs);
+      final curBusyPct = _estimateLiveBusyLoadPct(qdEst);
+      if (!_hasTddAnchor) {
+        _hasTddAnchor = true;
+        _tddAnchorRssi = newRssi;
+        _tddAnchorBusyPct = curBusyPct;
+        _lastAutoTddMs = 0;
+      } else if (_telemetry.elapsedMs >= 3000 &&
+          _telemetry.elapsedMs >= _lastAutoTddMs + 8000) {
+        final rssiJump = (newRssi - _tddAnchorRssi).abs() >= 10.0;
+        final busyJump = (curBusyPct - _tddAnchorBusyPct).abs() >= 25.0;
+        if (switched || rssiJump || busyJump) {
+          _lastAutoTddMs = _telemetry.elapsedMs;
+          _tddAnchorRssi = newRssi;
+          _tddAnchorBusyPct = curBusyPct;
+          _bridge?.pushNote('TRIGGER_TDD');
+          final reason = switched
+              ? 'AP/Tech/BW switch'
+              : (rssiJump ? 'RSSI jump >=10dB' : 'Busy jump >=25%');
+          _appendEventLog('AUTO_TDD', 'Triggered 2s TDD micro-cal ($reason)');
+        }
+      }
     }
   }
 
   Future<void> _pollAndroidRadioKpi() async {
     if (!Platform.isAndroid) return;
     try {
-      final kpi = await _platformKpiChannel.invokeMethod<String>('getRadioKpi');
+      final kpi = await _platformKpiChannel.invokeMethod<String>(
+        'getRadioKpi',
+        {
+          'enableRootIw': _enableRootIw,
+          'enableGwProbe': _enableGwProbe && _selectedCaptureMode == 'wireless',
+        },
+      );
       if (kpi != null && kpi.isNotEmpty) {
         final isWirelessMode = _selectedCaptureMode == 'wireless';
         final changed = kpi != _lastRadioKpi;
@@ -490,6 +678,17 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
         }
       }
     } catch (_) {}
+  }
+
+  void _triggerManualTdd() {
+    if (!_telemetry.running || _selectedCaptureMode != 'wireless') return;
+    _lastAutoTddMs = _telemetry.elapsedMs;
+    _bridge?.pushNote('TRIGGER_TDD');
+    _appendEventLog(
+      'TDD',
+      i18n.t('手动触发 2s 时分交替微标定 (Mode B)',
+          'Manual 2s TDD micro-calibration triggered'),
+    );
   }
 
   void _appendEventLog(String kind, String msg) {
@@ -520,20 +719,32 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   double _estimateLiveBusyLoadPct(double jitterMs) {
     final jitterLoad = (jitterMs / 25.0).clamp(0.0, 0.85);
     double busy;
-    if (_liveTech == 'LTE' || _liveTech == 'NR') {
+    if (_liveTech.startsWith('LTE') || _liveTech.startsWith('NR')) {
       final rsrqLoad =
           ((_liveRsrqDb.abs() - 4.0).clamp(0.0, 16.0) / 16.0).clamp(0.0, 0.85);
       busy = 0.5 * rsrqLoad + 0.5 * jitterLoad;
     } else {
       final obssFloor = (math.min(_liveObssCount, 12) * 0.025).clamp(0.0, 0.30);
-      if (_liveQbssUtilPct >= 0) {
-        final qbssLoad = (_liveQbssUtilPct / 100.0).clamp(0.0, 0.90);
-        busy = math.max(0.6 * qbssLoad + 0.4 * jitterLoad, obssFloor);
+      final gwSpread = (_liveGwP90Ms > 0 && _liveGwP10Ms >= 0)
+          ? math.max(0.0, _liveGwP90Ms - _liveGwP10Ms)
+          : 0.0;
+      if (_liveCcaPct >= 0) {
+        busy = (_liveCcaPct / 100.0).clamp(0.02, 0.95);
+      } else if (_liveQbssUtilPct >= 0) {
+        final qbssLoad = (_liveQbssUtilPct / 100.0).clamp(0.0, 0.92);
+        final aux = gwSpread > 0 ? (gwSpread / 18.0).clamp(0.0, 0.85) : jitterLoad;
+        busy = math.max(0.65 * qbssLoad + 0.35 * aux, obssFloor);
+      } else if (_liveGwRttMs > 0 || gwSpread > 0) {
+        final gwLoad = math.max(
+          ((_liveGwRttMs - 2.0) / 20.0).clamp(0.0, 0.85),
+          (gwSpread / 18.0).clamp(0.0, 0.85),
+        );
+        busy = math.max(gwLoad, obssFloor);
       } else {
         busy = math.max(jitterLoad, obssFloor);
       }
     }
-    return busy.clamp(0.02, 0.90) * 100.0;
+    return busy.clamp(0.02, 0.95) * 100.0;
   }
 
   void _startCapture() {
@@ -559,14 +770,22 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
       _lastRadioKpi = '';
       _hasLiveRadioSample = false;
       _liveHandoverCount = 0;
+      _hasTddAnchor = false;
+      _lastAutoTddMs = -10000;
       _pendingCsvText = '';
       _pendingCategory = _selectedCaptureMode;
       _uploadedServerPath = '';
       _uploadError = '';
       _isUploading = false;
-      _selectedTabIndex = 0; // Switch to Live Telemetry tab automatically
+      _selectedTabIndex = 0;
     });
     _appendEventLog('START', initNote);
+
+    if (Platform.isAndroid &&
+        _selectedCaptureMode == 'wireless' &&
+        _enableGwProbe) {
+      _platformKpiChannel.invokeMethod('startGwProbe').catchError((_) {});
+    }
 
     final rc = bridge.startCapture(
       serverAddr: _serverCtrl.text.trim(),
@@ -609,6 +828,9 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
         }
         if (snap.finished) {
           _pollTimer?.cancel();
+          if (Platform.isAndroid) {
+            _platformKpiChannel.invokeMethod('stopGwProbe').catchError((_) {});
+          }
           if (snap.error.isNotEmpty) {
             _appendEventLog('ERROR', snap.error);
           } else if (snap.csvPreview.trim().isNotEmpty) {
@@ -617,7 +839,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
               _pendingCategory = _selectedCaptureMode;
               _uploadedServerPath = snap.savedServerPath;
               _uploadError = '';
-              _selectedTabIndex = 1; // Jump to preview tab so user can review before uploading
+              _selectedTabIndex = 1;
             });
             if (snap.savedServerPath.isNotEmpty) {
               _appendEventLog('SAVED', snap.savedServerPath);
@@ -988,7 +1210,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Server: ${_serverCtrl.text.trim()}  •  datasets/$_selectedCaptureMode/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}.csv',
+                  'Server: ${_serverCtrl.text.trim()}  •  datasets/$_selectedCaptureMode/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}${_traceExtForMode(_selectedCaptureMode)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1034,31 +1256,284 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
   // TAB 0: Live Telemetry & Capture Control
   // ---------------------------------------------------------------------------
 
+  String _formatLivePhaseLabel(bool isWirelessMode) {
+    if (!_telemetry.running) {
+      return '${(_telemetry.elapsedMs / 1000.0).toStringAsFixed(1)}s / ${(_telemetry.durationMs / 1000.0).toStringAsFixed(0)}s';
+    }
+    final p = _telemetry.phaseLabel;
+    if (isWirelessMode) {
+      switch (p) {
+        case 'TDD_P1_DL':
+          return i18n.t('模式B 相1: 下行独占饱和', 'Mode B P1: DL-Only Sat');
+        case 'TDD_P2_DRAIN':
+          return i18n.t('模式B 相2: 自适应微排空', 'Mode B P2: Micro-Drain');
+        case 'TDD_P2_TRAIN':
+          return i18n.t('模式B 相2: 唤醒轻突发包列', 'Mode B P2: Wake Train');
+        case 'TDD_P3_UL':
+          return i18n.t('模式B 相3: 上行独占饱和', 'Mode B P3: UL-Only Sat');
+        case 'TDD_P4_DRAIN':
+          return i18n.t('模式B 相4: 上行排空', 'Mode B P4: UL Drain');
+        case 'TDD_P4_CONC':
+          return i18n.t('模式B 相4: 150ms 并发校验 η_hd', 'Mode B P4: Concurrent η_hd');
+        default:
+          return i18n.t(
+            '模式A: 零干扰移动采集 (TDD ×${_telemetry.tddCount})',
+            'Mode A: Zero-Interference (TDD ×${_telemetry.tddCount})',
+          );
+      }
+    } else {
+      final pmtuTag = _telemetry.pmtuBytes > 0 ? ' • PMTU ${_telemetry.pmtuBytes}B' : '';
+      switch (p) {
+        case 'FLOOR_PROBE':
+          return '${i18n.t("200ms 零载探底", "200ms Floor Probe")}$pmtuTag';
+        case 'MICRO_DRAIN':
+          return '${i18n.t("同步自适应微排空", "Sync Adaptive Drain")}$pmtuTag';
+        default:
+          return '${i18n.t("50ms 两段追速饱和", "50ms Adaptive Sat")}$pmtuTag';
+      }
+    }
+  }
+
+  Widget _buildAndroidPermissionBanner() {
+    if (!Platform.isAndroid || !_androidPermChecked || _androidAllPermsGranted) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+        ),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.location_on_outlined,
+                  color: Color(0xFFF59E0B), size: 20),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  i18n.t(
+                    '需要授予位置与电话权限以读取 Wi-Fi BSSID / 频宽 / QBSS 与 4G/5G 基站 PCI / RSRP / RSRQ',
+                    'Grant Location & Phone permissions to read Wi-Fi BSSID/BW/QBSS & 4G/5G PCI/RSRP/RSRQ',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFD97706),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          FilledButton.tonalIcon(
+            onPressed: _requestAndroidPermissions,
+            icon: const Icon(Icons.verified_user_outlined, size: 16),
+            label: Text(i18n.t('授予无线权限', 'Grant Permissions')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildClockCalibrationCard() {
+    final scheme = Theme.of(context).colorScheme;
+    final st = _clockStatus;
+    final hasSelfCheckWarn =
+        !_telemetry.running && _telemetry.clockCheckDiffMs > 5.0;
+    final bool isAlert = st.expired ||
+        st.warning.isNotEmpty ||
+        st.error.isNotEmpty ||
+        hasSelfCheckWarn;
+    final Color accent;
+    final String statusText;
+
+    if (st.running) {
+      accent = const Color(0xFF3B82F6);
+      final skewStr = st.roundsDone >= 2 && !st.quickMode
+          ? ' • ${st.skewPpm >= 0 ? "+" : ""}${st.skewPpm.toStringAsFixed(1)} ppm'
+          : '';
+      statusText = i18n.t(
+        '校时中 · 第 ${st.roundsDone}/${st.totalRounds} 轮 · RTT ${st.minRttMs.toStringAsFixed(1)} ms$skewStr',
+        'Calibrating · Round ${st.roundsDone}/${st.totalRounds} · RTT ${st.minRttMs.toStringAsFixed(1)} ms$skewStr',
+      );
+    } else if (st.error.isNotEmpty) {
+      accent = const Color(0xFFEF4444);
+      statusText = i18n.t('校时失败: ${st.error}', 'Sync error: ${st.error}');
+    } else if (st.isCalibrated && isAlert) {
+      accent = const Color(0xFFF59E0B);
+      if (hasSelfCheckWarn) {
+        statusText = i18n.t(
+          'RTT_min 自检偏差 ${_telemetry.clockCheckDiffMs.toStringAsFixed(1)} ms 偏大，建议重校',
+          'RTT_min self-check diff ${_telemetry.clockCheckDiffMs.toStringAsFixed(1)} ms — recalibrate',
+        );
+      } else if (st.expired) {
+        statusText = i18n.t(
+          '校时已超 30 分钟 (${(st.ageSec / 60).floor()} 分钟前)，建议重校',
+          'Calibration > 30 min old (${(st.ageSec / 60).floor()}m ago) — recalibrate',
+        );
+      } else {
+        statusText = st.warning;
+      }
+    } else if (st.isCalibrated && st.enabled) {
+      accent = const Color(0xFF10B981);
+      final mins = (st.ageSec / 60.0).floor();
+      final skewPart = st.level == 'offset_and_skew'
+          ? '${st.skewPpm >= 0 ? "+" : ""}${st.skewPpm.toStringAsFixed(1)} ppm'
+          : i18n.t('仅偏移', 'offset-only');
+      statusText = i18n.t(
+        '已校时 · 距今 $mins 分钟 · $skewPart · 预计误差 < ${st.estErrorMs.toStringAsFixed(2)} ms',
+        'Synced · ${mins}m ago · $skewPart · est err < ${st.estErrorMs.toStringAsFixed(2)} ms',
+      );
+    } else {
+      accent = scheme.onSurface.withValues(alpha: 0.55);
+      statusText = i18n.t(
+        '未校时（对称回显模式，按 RTT_min/2 拆分；带宽/队列/Policer/-1 仍零误差）',
+        'Unsynced (symmetric RTT_min/2 mode; bw/queue/Policer/-1 unaffected)',
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        statusText,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ChoiceChip(
+                      label: Text(
+                        _clockSyncQuickMode
+                            ? i18n.t('快速 10s', 'Quick 10s')
+                            : i18n.t('标准 180s', 'Std 180s'),
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      selected: !_clockSyncQuickMode,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: st.running
+                          ? null
+                          : (_) {
+                              setState(() =>
+                                  _clockSyncQuickMode = !_clockSyncQuickMode);
+                              _persistFormNow();
+                            },
+                    ),
+                    if (st.isCalibrated && !st.running)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            i18n.t('启用', 'Use'),
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          Switch.adaptive(
+                            value: st.enabled,
+                            onChanged: _telemetry.running
+                                ? null
+                                : _toggleClockSyncEnabled,
+                          ),
+                        ],
+                      ),
+                    if (st.running)
+                      OutlinedButton.icon(
+                        onPressed: _cancelClockCalibration,
+                        icon: const Icon(Icons.close_rounded, size: 15),
+                        label: Text(i18n.t('取消', 'Cancel')),
+                      )
+                    else
+                      FilledButton.tonalIcon(
+                        onPressed: (_bridge?.supportsClockSync == true &&
+                                !_telemetry.running)
+                            ? _startClockCalibration
+                            : null,
+                        icon: const Icon(Icons.schedule_rounded, size: 16),
+                        label: Text(
+                          st.isCalibrated
+                              ? i18n.t('重新校时', 'Recalibrate')
+                              : i18n.t('校对时间', 'Sync Clock'),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+            if (st.running && st.totalRounds > 0) ...[
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: (st.roundsDone / st.totalRounds).clamp(0.05, 1.0),
+                  minHeight: 5,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildTab0LiveTelemetry(double progress) {
     final scheme = Theme.of(context).colorScheme;
     final upPktsMs = _telemetry.upRateMbps / 12.0;
     final downPktsMs = _telemetry.downRateMbps / 12.0;
     final qdelayEst = math.max(0.0, _telemetry.rttMs - _telemetry.baseRttMs);
-    final phaseInCycle = _telemetry.elapsedMs % 2000;
     final isWirelessMode = _selectedCaptureMode == 'wireless';
-    final inDrainSlot =
-        _telemetry.running && !isWirelessMode && phaseInCycle >= 1850;
-    final phaseLabel = _telemetry.running
-        ? (isWirelessMode
-            ? i18n.t('无线移动轨迹采集中 (RSSI/RSRP/AP漫游)',
-                'WIRELESS MOBILITY SAMPLING')
-            : (inDrainSlot
-                ? i18n.t('排空测延迟槽 (150ms)', 'DRAIN SLOT (150ms)')
-                : i18n.t('全双工有线饱和期 (1850ms)',
-                    'WIRED FULL-DUPLEX SATURATION')))
-        : '${(_telemetry.elapsedMs / 1000.0).toStringAsFixed(1)}s / ${(_telemetry.durationMs / 1000.0).toStringAsFixed(0)}s';
+    final inSpecialPhase = _telemetry.running &&
+        (_telemetry.phaseLabel.startsWith('TDD_') ||
+            _telemetry.phaseLabel == 'MICRO_DRAIN' ||
+            _telemetry.phaseLabel == 'FLOOR_PROBE');
+    final phaseLabel = _formatLivePhaseLabel(isWirelessMode);
     final modeTagText = isWirelessMode
-        ? i18n.t('无线移动轨迹 (datasets/wireless)', 'Wireless Trace (datasets/wireless)')
-        : i18n.t('全双工有线轨迹 (datasets/wired)', 'Wired Trace (datasets/wired)');
+        ? i18n.t('半双工无线 (*.hd.csv)', 'Half-Duplex Wireless (*.hd.csv)')
+        : i18n.t('全双工有线 (*.fd.csv)', 'Full-Duplex Wired (*.fd.csv)');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _buildAndroidPermissionBanner(),
         // Quick Target Summary Strip
         Card(
           child: Padding(
@@ -1077,7 +1552,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                     Icon(Icons.folder_special_rounded,
                         size: 18, color: scheme.primary),
                     Text(
-                      '${_datasetCtrl.text.trim()} / ${_scenarioCtrl.text.trim()}.csv',
+                      '${_datasetCtrl.text.trim()} / ${_scenarioCtrl.text.trim()}${_traceExtForMode(_selectedCaptureMode)}',
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13.5,
@@ -1092,9 +1567,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        isWirelessMode
-                            ? '${_durationSecCtrl.text.trim()}s • $modeTagText'
-                            : '${_durationSecCtrl.text.trim()}s • Max ${_maxRateMbpsCtrl.text.trim()} Mbps • $modeTagText',
+                        '${_durationSecCtrl.text.trim()}s • Max ${_maxRateMbpsCtrl.text.trim()} Mbps • $modeTagText',
                         style: const TextStyle(fontSize: 11.5),
                       ),
                     ),
@@ -1130,7 +1603,11 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
             ),
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
+
+        // Stage 0 Optional NTP + Oscillator Skew Calibration Card (plan.md)
+        _buildClockCalibrationCard(),
+        const SizedBox(height: 12),
 
         // Main Telemetry Card
         Card(
@@ -1151,26 +1628,26 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                       color: const Color(0xFF8B5CF6),
                       title: i18n.t(
                         isWirelessMode
-                            ? '第一跳：纯无线移动轨迹采集台 (datasets/wireless)'
-                            : '第二跳：全双工有线链路采集台 (datasets/wired)',
+                            ? '第一跳：半双工无线轨迹采集台 (*.hd.csv)'
+                            : '第二跳：全双工有线链路采集台 (*.fd.csv)',
                         isWirelessMode
-                            ? 'Hop 1: Wireless Mobility Trace Studio (datasets/wireless)'
-                            : 'Hop 2: Full-Duplex Wired Trace Studio (datasets/wired)',
+                            ? 'Hop 1: Half-Duplex Wireless Studio (*.hd.csv)'
+                            : 'Hop 2: Full-Duplex Wired Studio (*.fd.csv)',
                       ),
                       subtitle: i18n.t(
                         isWirelessMode
-                            ? '零干扰采集 RSSI / RSRP / RSRQ / SINR / BSSID / PCI / 空口忙占率与 AP 队列，仿真时自由接入任意有线网线'
-                            : '1850ms 上下行全双工并发饱和测容量与动态队列 + 150ms 微排空槽锚定无拥塞延迟',
+                            ? '模式 B 2s 时分交替标定队列与 η_hd + 模式 A 零干扰 OS 遥测/第一跳网关探针，自动输出 17 列 *.hd.csv'
+                            : '200ms 零载探底 + 50ms 两段追速饱和 + 同步自适应早停微排空，自动解混叠输出 6 列 *.fd.csv',
                         isWirelessMode
-                            ? 'Zero-interference RSSI/RSRP/RSRQ/SINR/BSSID/PCI/busy load & AP queue for M x N ns-3 pairing'
-                            : '1850ms full-duplex simultaneous saturation + 150ms micro-drain slot for base delay',
+                            ? 'Mode B 2s TDD-Probing + Mode A zero-interference OS/gateway telemetry -> 17-col *.hd.csv'
+                            : '200ms floor + 50ms adaptive saturation + early-stop micro-drain -> 6-col *.fd.csv',
                       ),
                     ),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
-                        color: inDrainSlot
+                        color: inSpecialPhase
                             ? const Color(0xFFF59E0B).withValues(alpha: 0.16)
                             : scheme.primary.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(10),
@@ -1180,7 +1657,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: inDrainSlot
+                          color: inSpecialPhase
                               ? const Color(0xFFF59E0B)
                               : scheme.primary,
                         ),
@@ -1212,7 +1689,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                                   ? '${_liveRssiDbm.toStringAsFixed(0)} dBm'
                                   : '-- dBm',
                               sub: _hasLiveRadioSample
-                                  ? 'SINR ${_liveSinrDb.toStringAsFixed(0)} • RSRQ ${_liveRsrqDb.toStringAsFixed(0)} dB'
+                                  ? 'SINR ${_liveSinrDb.toStringAsFixed(0)} • RSRQ ${_liveRsrqDb.toStringAsFixed(0)} dB${_liveCqi >= 0 ? " • CQI $_liveCqi" : ""}'
                                   : i18n.t(
                                       Platform.isAndroid
                                           ? '等待射频采样...'
@@ -1225,15 +1702,15 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                               icon: Icons.signal_cellular_alt_rounded,
                             ),
                             _kpiCard(
-                              title: i18n.t('空口速率 (PHY)', 'PHY Link'),
+                              title: i18n.t('空口制式与频宽', 'Air Tech & BW'),
                               value: _hasLiveRadioSample
                                   ? ((_liveTxPhyMbps > 0 || _liveRxPhyMbps > 0)
                                       ? '↑${_liveTxPhyMbps.toStringAsFixed(0)} ↓${_liveRxPhyMbps.toStringAsFixed(0)} Mbps'
-                                      : '$_liveTech ${_liveFreqMhz > 0 ? "${_liveFreqMhz}MHz" : ""}')
+                                      : '$_liveTech ${_liveBwMhz > 0 ? "${_liveBwMhz}MHz" : ""}')
                                   : '-- Mbps',
                               sub: _hasLiveRadioSample
-                                  ? '$_liveTech • ${_liveFreqMhz > 0 ? "$_liveFreqMhz MHz" : "Auto"}'
-                                  : i18n.t('空口协商速率', 'Air PHY rate'),
+                                  ? '$_liveTech • ${_liveFreqMhz > 0 ? "${_liveFreqMhz}M" : "Auto"}${_liveBwMhz > 0 ? " / ${_liveBwMhz}MHz" : ""}'
+                                  : i18n.t('空口协商速率与频宽', 'Air PHY rate & BW'),
                               accent: const Color(0xFF3B82F6),
                               icon: Icons.wifi_tethering_rounded,
                             ),
@@ -1241,7 +1718,7 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                               title: i18n.t('接入点 / 基站', 'AP / Cell'),
                               value: _hasLiveRadioSample ? _liveApId : '--',
                               sub: _hasLiveRadioSample
-                                  ? '${_liveSsid.isNotEmpty ? "$_liveSsid • " : ""}${i18n.t("切换", "Roams")} $_liveHandoverCount${_liveObssCount > 0 ? " • ${i18n.t("同频", "OBSS")} $_liveObssCount" : ""}'
+                                  ? '${_liveSsid.isNotEmpty ? "$_liveSsid • " : ""}${i18n.t("切", "Ho")}$_liveHandoverCount${_liveStaCnt >= 0 ? " • ${_liveStaCnt}STA" : ""}${_liveObssCount > 0 ? " • OBSS $_liveObssCount" : ""}'
                                   : i18n.t('监测 BSSID / PCI', 'Tracking BSSID / PCI'),
                               accent: const Color(0xFF8B5CF6),
                               icon: Icons.cell_tower_rounded,
@@ -1251,9 +1728,13 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                                   '空口忙占率 (busy)', 'Air Busy Load'),
                               value:
                                   '${_estimateLiveBusyLoadPct(qdelayEst).toStringAsFixed(0)} %',
-                              sub: _liveQbssUtilPct >= 0
-                                  ? 'QBSS $_liveQbssUtilPct% • ${_fmtRttBreakdown(_telemetry.baseRttMs, _telemetry.rttMs)}'
-                                  : 'RTT ${_fmtRttBreakdown(_telemetry.baseRttMs, _telemetry.rttMs)}',
+                              sub: _liveCcaPct >= 0
+                                  ? 'CCA $_liveCcaPct%${_liveGwRttMs > 0 ? " • GW ${_liveGwRttMs.toStringAsFixed(1)}ms" : ""}'
+                                  : (_liveQbssUtilPct >= 0
+                                      ? 'QBSS $_liveQbssUtilPct%${_liveGwRttMs > 0 ? " • GW ${_liveGwRttMs.toStringAsFixed(1)}ms" : ""}'
+                                      : (_liveGwRttMs > 0
+                                          ? 'GW ${_liveGwRttMs.toStringAsFixed(1)}ms (P10-90 ${_liveGwP10Ms.toStringAsFixed(1)}~${_liveGwP90Ms.toStringAsFixed(1)})'
+                                          : 'RTT ${_fmtRttBreakdown(_telemetry.baseRttMs, _telemetry.rttMs)}')),
                               accent: _estimateLiveBusyLoadPct(qdelayEst) >= 55
                                   ? const Color(0xFFEF4444)
                                   : (_estimateLiveBusyLoadPct(qdelayEst) >= 25
@@ -1476,6 +1957,21 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                       i18n.t('晚高峰共享拥塞', 'Peak Cross-Traffic'),
                       'peak_hour_cross_traffic',
                     ),
+                    if (isWirelessMode && _telemetry.running)
+                      ActionChip(
+                        avatar: const Icon(Icons.radar_rounded,
+                            size: 15, color: Color(0xFF0D9488)),
+                        label: Text(
+                          i18n.t('立即 2s TDD 微标定', 'Trigger 2s TDD Cal'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0D9488),
+                          ),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _triggerManualTdd,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 18),
@@ -1939,7 +2435,8 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         enabled: !_telemetry.running,
                         decoration: InputDecoration(
                           labelText: i18n.t('场景文件名', 'Scenario Name'),
-                          helperText: '<name>.csv',
+                          helperText:
+                              '<name>${_traceExtForMode(_selectedCaptureMode)}',
                           prefixIcon:
                               const Icon(Icons.description_outlined, size: 18),
                         ),
@@ -1968,15 +2465,14 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                     Expanded(
                       child: TextField(
                         controller: _maxRateMbpsCtrl,
-                        enabled: !_telemetry.running &&
-                            _selectedCaptureMode == 'wired',
+                        enabled: !_telemetry.running,
                         keyboardType: TextInputType.number,
                         decoration: InputDecoration(
                           labelText: i18n.t(
                               '最高探测速率封顶 (Mbps)', 'Max Probe Rate Cap (Mbps)'),
                           helperText: _selectedCaptureMode == 'wireless'
-                              ? i18n.t('无线模式仅发 64B 轻量心跳，此项仅用于有线模式',
-                                  'Wired mode only (wireless uses 64B heartbeats)')
+                              ? i18n.t('用于模式 B 2s TDD 标定窗口速率上限',
+                                  'Caps Mode B 2s TDD calibration window rate')
                               : i18n.t('限制有线饱和探测峰值速率',
                                   'Caps wired full-duplex saturation rate'),
                           prefixIcon: const Icon(Icons.speed_rounded, size: 18),
@@ -2001,20 +2497,22 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
     final scheme = Theme.of(context).colorScheme;
     final hasCsv = _pendingCsvText.trim().isNotEmpty;
     const sampleWirelessCsv =
-        'time,tech,ssid,ap_id,freq_mhz,rssi_dbm,rsrq_db,sinr_db,tx_phy_mbps,rx_phy_mbps,busy_load,ap_queue_pkts,event,comment\n'
-        '0,WIFI,HomeMesh,AP1_Room_5G,5180,-50,-3,34,600,866,0.05,600,,房间内5GHz主路由(1人独享 队列600包)\n'
-        '1000,WIFI,HomeMesh,AP1_Room_5G,5180,-51,-3,33,600,866,0.65,600,,房间内多人抢Wi-Fi(空口忙占率65%)\n'
-        '1800,WIFI,HomeMesh,AP1_Room_5G,5180,-78,-5,12,144,216,0.20,600,,走出房间门(隔墙5GHz信号衰减)\n'
-        '2200,WIFI,HomeMesh,AP2_Hall_24G,2412,-62,-4,21,72,84,0.35,160,ROAM_HOLD_35MS,同SSID漫游切向走廊2.4GHz扩展器(队列缩为160包)\n'
-        '3000,LTE,CELL,PCI_101,1800,-84,-8,16,48,150,0.25,900,HARD_HO_FLUSH,走出楼门Wi-Fi断开(清空旧AP队列)切入4G基站\n'
-        '3850,LTE,CELL,PCI_102,1800,-79,-6,22,84,216,0.15,960,SOFT_HO_HOLD_50MS,高铁/高速50ms基站软切换(RLC缓存)\n'
-        '5000,LTE,CELL,PCI_102,1800,-79,-6,22,0,0,0,0,END,end';
+        'time_ms,tech,ssid,ap_id,freq_mhz,bw_mhz,rssi_dbm,sinr_db,busy_load,bg_users,bg_mode,ap_qdisc,tdd_ul_ratio,ap_queue_pkts,sta_queue_pkts,event,comment\n'
+        '0,WIFI6,HomeMesh,AP1_5G,5180,80,-48,34,0.04,0,ELASTIC,FIFO,,520,240,,房间内独享 5GHz (src=QBSS; eta_hd=0.86; dl_ref=410M; ul_ref=330M)\n'
+        '3000,,,,,,,,0.78,1,ELASTIC,,,,,,室友开启 TCP 大流下载，空口共享博弈\n'
+        '6000,,,,,,-76,14,0.25,1,,,,,,,走出房间隔墙衰减\n'
+        '7500,WIFI5,,AP2_24G,2412,20,-61,20,0.42,2,BURSTY,,,160,120,ROAM_HOLD_35MS,漫游至走廊 2.4GHz，35ms 暂存且队列缩容\n'
+        '11000,NR_TDD,CELL,PCI_308,3500,100,-82,18,0.30,4,ELASTIC,FQ,0.20,960,420,HARD_HO_FLUSH,出楼门 Wi-Fi 清队硬切 5G TDD (4 竞争 UE)\n'
+        '15000,,,,,,,,,,,,,,,END,end';
     const sampleWiredCsv =
-        'time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment\n'
-        '0,8,8,10,10,400,400,home_100m_fiber: 96Mbps full-duplex | 20ms WAN RTT | 400 pkts buffer\n'
-        '2000,5,8,12,10,300,400,evening_cross_traffic: uplink squeezed to 60Mbps\n'
-        '3500,8,8,10,10,400,400,recovered_to_96Mbps\n'
-        '5000,0,0,,,,,end';
+        'time_ms,dir,speed,delay_ms,queue_capability,comment\n'
+        '0,U,4,12,300,上行初始: 48 Mbps / 12 ms / 300 包队列\n'
+        '0,D,8,10,400,下行初始: 96 Mbps / 10 ms / 400 包队列\n'
+        '1,U,1,-1,,低队列物理随机丢包槽位 (-1 绝不延续)\n'
+        '1,U,3,12,,正常到达恢复 12 ms\n'
+        '2000,U,2,15,200,晚高峰仅上行受挤，下行完全独立\n'
+        '3500,U,4,12,300,上行恢复稳态\n'
+        '5000,B,0,,,end';
     final activeCsv = hasCsv
         ? _pendingCsvText
         : (_selectedCaptureMode == 'wireless'
@@ -2117,8 +2615,8 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                         const SizedBox(height: 6),
                         Text(
                           i18n.t(
-                            '请先核对下方数据，确认无误后点击上传至 datasets/$_pendingCategory/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}.csv',
-                            'Review the trace below, then upload to datasets/$_pendingCategory/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}.csv',
+                            '请先核对下方数据，确认无误后点击上传至 datasets/$_pendingCategory/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}${_traceExtForMode(_pendingCategory)}',
+                            'Review the trace below, then upload to datasets/$_pendingCategory/${_datasetCtrl.text.trim()}/${_scenarioCtrl.text.trim()}${_traceExtForMode(_pendingCategory)}',
                           ),
                           style: TextStyle(
                             fontSize: 12,
@@ -2327,6 +2825,140 @@ class _TraceCollectorHomePageState extends State<TraceCollectorHomePage> {
                     ),
                   ),
                 ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _sectionHeader(
+                  icon: Icons.tune_rounded,
+                  color: const Color(0xFF0D9488),
+                  title: i18n.t('无线半双工采集与 NTP 校时高级选项',
+                      'Wireless Half-Duplex & NTP Sync Options'),
+                  subtitle: i18n.t(
+                    '按 plan.md 配置第一跳网关探针、事件触发 TDD 微标定、可选 Root 硬件 CCA 及 SNTP 校时服务器',
+                    'Configure first-hop gateway probe, event-triggered TDD micro-cal, optional Root CCA & NTP server',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _ntpServerCtrl,
+                  enabled: !_clockStatus.running,
+                  decoration: InputDecoration(
+                    labelText: i18n.t(
+                        'SNTP 预校时服务器 (Host:123)', 'SNTP Server (Host:123)'),
+                    hintText: 'ntp.aliyun.com:123',
+                    helperText: i18n.t(
+                      '支持 ntp.aliyun.com:123 / time.cloudflare.com:123 / pool.ntp.org:123',
+                      'e.g. ntp.aliyun.com:123 / time.cloudflare.com:123 / pool.ntp.org:123',
+                    ),
+                    prefixIcon: const Icon(Icons.schedule_rounded, size: 18),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    i18n.t('事件触发自动 TDD 微标定 (漫游 / RSSI≥10dB / 忙占≥25%)',
+                        'Event-Triggered Auto TDD Re-Calibration'),
+                    style: const TextStyle(
+                        fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    i18n.t(
+                      '除 t=0 标定外，检测到切换 AP/制式或信号剧变时自动补打 2s 模式 B 实测新队列深度',
+                      'Automatically runs 2s Mode B calibration on AP/RAT switch or large RSSI/busy shifts',
+                    ),
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  value: _autoTriggerTdd,
+                  onChanged: _telemetry.running
+                      ? null
+                      : (v) {
+                          setState(() => _autoTriggerTdd = v);
+                          _persistFormNow();
+                        },
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    i18n.t(
+                      '启用 Wi-Fi 第一跳默认网关轻量探针${_androidGatewayIp.isNotEmpty ? " ($_androidGatewayIp)" : ""}',
+                      'Enable Wi-Fi First-Hop Gateway Probe${_androidGatewayIp.isNotEmpty ? " ($_androidGatewayIp)" : ""}',
+                    ),
+                    style: const TextStyle(
+                        fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    i18n.t(
+                      '免 Root 每 45ms 测纯 STA↔AP 空口 RTT (P10/P50/P90)，彻底剥离 WAN 抖动并识别 AP FIFO/FQ',
+                      'Non-root 45ms 1-hop STA<->AP RTT probe to isolate Wi-Fi jitter from WAN & detect FIFO/FQ',
+                    ),
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  value: _enableGwProbe,
+                  onChanged: _telemetry.running
+                      ? null
+                      : (v) {
+                          setState(() => _enableGwProbe = v);
+                          _persistFormNow();
+                        },
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    i18n.t('可选 Root 硬件 CCA 增强 (iw dev wlan0 survey dump)',
+                        'Optional Root Hardware CCA (iw survey dump)'),
+                    style: const TextStyle(
+                        fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    i18n.t(
+                      '仅 Root 测试机有效；未 Root 设备自动无感降级至 802.11e QBSS + 网关探针',
+                      'Only on rooted devices; non-root gracefully uses 802.11e QBSS + gateway probe',
+                    ),
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  value: _enableRootIw,
+                  onChanged: _telemetry.running
+                      ? null
+                      : (v) {
+                          setState(() => _enableRootIw = v);
+                          _persistFormNow();
+                        },
+                ),
+                if (Platform.isAndroid) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _requestAndroidPermissions,
+                        icon: const Icon(Icons.security_rounded, size: 16),
+                        label: Text(
+                          _androidAllPermsGranted
+                              ? i18n.t('无线定位/基站权限已就绪', 'Radio Permissions Ready')
+                              : i18n.t('授予位置与基站权限', 'Grant Radio Permissions'),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _openAndroidDeveloperSettings,
+                        icon: const Icon(Icons.developer_mode_rounded, size: 16),
+                        label: Text(
+                          i18n.t('开发者选项（关闭 WLAN 扫描限制）',
+                              'Dev Options (Disable Wi-Fi Scan Throttle)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),

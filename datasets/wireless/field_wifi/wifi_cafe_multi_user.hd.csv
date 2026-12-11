@@ -1,0 +1,20 @@
+time_ms,tech,ssid,ap_id,freq_mhz,bw_mhz,rssi_dbm,sinr_db,busy_load,bg_users,bg_mode,ap_qdisc,tdd_ul_ratio,ap_queue_pkts,sta_queue_pkts,event,comment
+0,WIFI6,CMCC-mym9,5088118b3ddf,5240,160,-32,21,0.78,2,BURSTY,FIFO,,33,54,,ANDROID | preset=WiFi_cafe_multi_user | mode=wireless | save=manual | bind=auto | src=GW_PROBE; eta_hd=1.70; dl_ref=78M; ul_ref=56M; slow_sta
+107,,,,,,,,,,ELASTIC,,,666,520,,slow_sta
+408,,,,,,,,0.18,0,,,,,,,
+5809,,,,,,,,,,INELASTIC,,,902,470,,recal_src=GW_PROBE; eta_hd=1.45; dl_ref=99M; ul_ref=56M
+5909,,,,,,,,,,ELASTIC,,,666,520,,
+9508,,,,,,,,,1,,FQ,,908,,,
+10507,,,,,,,,0.38,,,,,666,,,slow_sta
+11013,,,,,,,,0.28,,,,,,,,slow_sta
+11310,,,,,,,,,0,,FIFO,,,,,
+21616,,,,,,-33,20,,1,,FQ,,,,,
+28019,,,,,,,,,0,,FIFO,,,,,
+28517,,,,,,,,,1,,FQ,,,,,
+33317,,,,,,,,,0,,FIFO,,,,,
+34105,,,,,,,,,1,,FQ,,,,,
+34808,,,,,,,,,0,,FIFO,,,,,
+36919,,,,,,,,,1,,FQ,,,,,
+40218,,,,,,-34,19,,0,,FIFO,,,,,
+43720,,,,,,,,,1,,FQ,,,,,
+60000,,,,,,,,,,,,,,,END,end

@@ -1,0 +1,122 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pplum}{RGB}{123,78,158}
+\definecolor{pslate}{RGB}{88,98,110}
+\definecolor{bglight}{RGB}{248,250,252}
+
+\tikzset{
+  >={Stealth[length=5.5pt,width=3.8pt]},
+  colframe/.style={draw=#1!65,fill=#1!3,rounded corners=5pt,line width=0.9pt},
+  card/.style={draw=#1!85!black,fill=#1!9,rounded corners=3.5pt,line width=0.8pt,align=left,font=\scriptsize,inner sep=4.5pt},
+  whitecard/.style={draw=#1!80!black,fill=white,rounded corners=3.5pt,line width=0.8pt,align=left,font=\scriptsize,inner sep=4.5pt},
+  arr/.style={->,line width=1.2pt,draw=pnavy!85},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % 总标题
+  \node[font=\normalsize\bfseries,text=pnavy] at (10.15, 8.10) {物理协商速率（\texttt{LinkSpeed}）的采集解耦与 ns-3 双档速率还原闭环};
+
+  % ====== 左列：安卓终端采集层 ======
+  \draw[colframe=pnavy] (0.0, 1.05) rectangle (5.65, 7.60);
+  \fill[pnavy!12,rounded corners=4pt] (0.05, 7.05) rectangle (5.60, 7.55);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (2.82, 7.30) {阶段一：终端采集（App 遥测 + TDD）};
+
+  \node[card=pamber,text width=5.05cm,minimum height=1.55cm] (c_link) at (2.82, 6.00) {
+    \textbf{系统 PHY 协商速率（\texttt{LinkSpeed}）}\\
+    {\tiny Android \texttt{WifiInfo.tx/rxLinkSpeedMbps}}\\
+    {\tiny 示例：\texttt{WIFI6 80MHz} 显示 \textbf{1201\,Mbps}}\\
+    {\tiny {\color{pcrimson}仅作理论标称参考（受省电/开销影响）}}
+  };
+
+  \node[card=pblue,text width=5.05cm,minimum height=1.65cm] (c_rf) at (2.82, 4.10) {
+    \textbf{底层射频物理因变量（零干扰）}\\
+    {\tiny \texttt{tech=WIFI6}, \texttt{freq=5180}, \texttt{bw=80}}\\
+    {\tiny \texttt{rssi=-48\,dBm}, \texttt{sinr=34\,dB}}\\
+    {\tiny 蜂窝另采 \texttt{RSRP/RSRQ/SINR/tdd\_ul}}
+  };
+
+  \node[card=pteal,text width=5.05cm,minimum height=1.55cm] (c_tdd) at (2.82, 2.15) {
+    \textbf{模式 B：TDD 实测净速率锚点}\\
+    {\tiny 独占饱和实测 MAC/IP 净吞吐}\\
+    {\tiny 示例：\texttt{dl\_ref=410M}, \texttt{ul\_ref=330M}}\\
+    {\tiny 并发校验：\texttt{eta\_hd=0.86}，双端队列 \texttt{520/240}}
+  };
+
+  % ====== 中列：服务端解耦合成 ======
+  \draw[colframe=pamber] (6.40, 1.05) rectangle (12.45, 7.60);
+  \fill[pamber!14,rounded corners=4pt] (6.45, 7.05) rectangle (12.40, 7.55);
+  \node[font=\footnotesize\bfseries,text=pamber!90!black] at (9.42, 7.30) {阶段二：服务端解耦与 \texttt{*.hd.csv}};
+
+  \node[whitecard=pamber,text width=5.40cm,minimum height=1.90cm] (m_aux) at (9.42, 5.82) {
+    \textbf{辅助反演层（\texttt{LinkSpeed} 用完即弃）}\\
+    {\tiny $\widehat{C}_{\mathrm{phy,eff}}=0.55\times(0.65\,R_{\mathrm{link}})+0.45\,C_{\mathrm{model}}$}\\
+    {\tiny $\bullet$ 计算抢占份额 $\alpha_{\mathrm{grab}}=R_{\mathrm{DL}}^{\mathrm{sat}}/\widehat{C}_{\mathrm{phy,eff}}$}\\
+    {\tiny $\bullet$ 区分 \texttt{ELASTIC / BURSTY / INELASTIC}}\\
+    {\tiny $\bullet$ 反推 \texttt{bg\_users} 与无 TDD 队列下界}
+  };
+
+  \node[card=pnavy,text width=5.40cm,minimum height=2.95cm] (m_csv) at (9.42, 2.95) {
+    \textbf{17 列 \texttt{*.hd.csv} 落盘规范}\\
+    {\tiny {\color{pcrimson}\textbf{$\times$ 不设 \texttt{tx/rx\_phy\_mbps} 速率列}}}\\
+    {\tiny {\color{pteal!90!black}\textbf{$\checkmark$ 记录底层射频因变量列：}}}\\
+    {\tiny \texttt{tech, freq\_mhz, bw\_mhz, rssi\_dbm,}}\\
+    {\tiny \texttt{sinr\_db, busy\_load, bg\_users, bg\_mode,}}\\
+    {\tiny \texttt{ap\_qdisc, tdd\_ul\_ratio, ap/sta\_queue}}\\
+    {\tiny {\color{pteal!90!black}\textbf{$\checkmark$ \texttt{comment} 存实测与校准锚点：}}}\\
+    {\tiny \texttt{dl\_ref=410M; ul\_ref=330M; eta\_hd=0.86}}
+  };
+
+  % ====== 右列：ns-3 双档速率还原 ======
+  \draw[colframe=pteal] (13.20, 1.05) rectangle (20.30, 7.60);
+  \fill[pteal!12,rounded corners=4pt] (13.25, 7.05) rectangle (20.25, 7.55);
+  \node[font=\footnotesize\bfseries,text=pteal!90!black] at (16.75, 7.30) {阶段三：ns-3 双档引擎速率还原};
+
+  \node[whitecard=pblue,text width=6.45cm,minimum height=2.55cm] (r_phy) at (16.75, 5.55) {
+    \textbf{精仿档 \texttt{--wirelessEngine=phy}（Wi-Fi 原生协议栈）}\\
+    {\tiny 1. \texttt{MatrixPropagationLoss}：$\mathrm{Loss}=20-\texttt{rssi\_dbm}=68\,\mathrm{dB}$}\\
+    {\tiny 2. 动态噪声系数：$\mathrm{NF}_{\mathrm{rx}}=(\texttt{rssi}-\texttt{sinr})-N_{\mathrm{thermal}}(kTB)$}\\
+    {\tiny 3. \textbf{\texttt{ThompsonSamplingWifiManager}}：依据帧成败与}\\
+    {\tiny \quad BlockAck \textbf{闭环动态升降 MCS 档位}（绝不用理想速率）}\\
+    {\tiny $\Rightarrow$ 自然涌现真实速率、降档滞后、A-MPDU 聚合与重传}
+  };
+
+  \node[whitecard=pteal,text width=6.45cm,minimum height=2.65cm] (r_fast) at (16.75, 2.65) {
+    \textbf{快速档 \texttt{--wirelessEngine=fast}（默认 / 4G \& 5G 蜂窝）}\\
+    {\tiny 1. 公式估算无竞争净速率 $C_{\mathrm{DL}},C_{\mathrm{UL}}$（Wi-Fi 饱和模型 /}\\
+    {\tiny \quad 3GPP 频谱效率公式，示例 Wi-Fi 算得 $396\,\mathrm{Mbps}$）}\\
+    {\tiny 2. 优先由 \texttt{dl\_ref/ul\_ref} 锚点覆写，乘校准系数 \texttt{dl\_scale}}\\
+    {\tiny 3. 折算单包空口耗时 $t_{\mathrm{air}}$，经 \textbf{共享预算池（$\eta_{\mathrm{hd}}$）} 或}\\
+    {\tiny \quad \textbf{PF + TDD 时隙门控} 与 SINR-BLER 重传精确重放}
+  };
+
+  % ====== 连线 ======
+  \draw[arr,pamber!90!black,dashed] (c_link.east) -- (m_aux.west);
+  \draw[arr,pblue!85!black] (c_rf.east) -- ++(0.32,0) |- ([yshift=4mm]m_csv.west);
+  \draw[arr,pteal!85!black] (c_tdd.east) -- ++(0.32,0) |- ([yshift=-7mm]m_csv.west);
+  \draw[->,line width=0.95pt,pamber!85!black,dashed] (m_aux.south) -- node[right,font=\tiny,text=pamber!90!black] {输出 \texttt{bg\_mode/bg\_users}} (m_csv.north);
+
+  \draw[arr,pblue!90!black] ([yshift=6mm]m_csv.east) -- ++(0.38,0) |- (r_phy.west);
+  \draw[arr,pteal!90!black] ([yshift=-3mm]m_csv.east) -- ++(0.38,0) |- (r_fast.west);
+
+  % 底部核心设计原则
+  \node[draw=pnavy!55,fill=bglight,rounded corners=3.5pt,line width=0.75pt,font=\scriptsize,text=pnavy,align=center,minimum width=20.3cm,inner sep=4.5pt] at (10.15, 0.38) {
+    \textbf{核心解耦原则}：协商速率（\texttt{1201\,Mbps}）是受省电与协议状态耦合的\textbf{表观结果}，而非外生输入；\\[1.5pt]
+    轨迹仅记录\textbf{底层物理原因}（\texttt{tech/bw/rssi/sinr}）与\textbf{净吞吐真值锚点}（\texttt{dl\_ref/eta\_hd}），由 ns-3 双档引擎按需忠实还原
+  };
+
+\end{tikzpicture}
+\end{document}

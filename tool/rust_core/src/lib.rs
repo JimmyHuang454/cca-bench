@@ -1,9 +1,12 @@
-//! High-precision duplex network trace collector, Lines v2 synthesizer, and C-FFI bridge for Flutter.
+//! High-precision duplex network trace collector, Lines v2 / Half-Duplex synthesizer,
+//! NTP+oscillator clock calibrator, and C-FFI bridge for Flutter (Android/Desktop).
 
+pub mod clock_sync;
 pub mod engine;
 pub mod proto;
 pub mod synthesizer;
 
+use crate::clock_sync::global_clock_sync;
 use crate::engine::{
     run_capture_client, upload_csv_to_server, CaptureConfig, ClientSessionHandle, LiveTelemetry,
 };
@@ -43,6 +46,62 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Stage 0: Clock Calibration (NTP Offset + Oscillator Skew) C-FFI Exports
+// ---------------------------------------------------------------------------
+
+/// Start optional stable-network SNTP pre-calibration (`quick_mode == 0`: 180s 7-round joint
+/// offset+skew; `quick_mode != 0`: 10s quick offset-only). Returns 0 on start, -1 if already running.
+#[no_mangle]
+pub extern "C" fn trace_clock_sync_start(ntp_server: *const c_char, quick_mode: i32) -> i32 {
+    let srv = cstr_to_string(ntp_server);
+    global_clock_sync().start_calibration(&srv, quick_mode != 0)
+}
+
+/// Cancel an in-progress SNTP calibration.
+#[no_mangle]
+pub extern "C" fn trace_clock_sync_cancel() -> i32 {
+    global_clock_sync().cancel();
+    0
+}
+
+/// Enable (`enabled != 0`) or disable (`enabled == 0`) applying the calibrated clock during capture.
+#[no_mangle]
+pub extern "C" fn trace_clock_sync_set_enabled(enabled: i32) -> i32 {
+    global_clock_sync().set_enabled(enabled != 0);
+    0
+}
+
+/// Poll clock calibration state as a JSON C-string (free with `trace_string_free`).
+#[no_mangle]
+pub extern "C" fn trace_clock_sync_poll_json() -> *mut c_char {
+    let st = global_clock_sync().snapshot();
+    let json = format!(
+        "{{\"level\":\"{}\",\"effective_level\":\"{}\",\"enabled\":{},\"running\":{},\"quick_mode\":{},\"ntp_server\":\"{}\",\"skew_ppm\":{:.3},\"min_rtt_ms\":{:.2},\"residual_ms\":{:.3},\"age_sec\":{:.1},\"est_error_ms\":{:.3},\"expired\":{},\"rounds_done\":{},\"total_rounds\":{},\"warning\":\"{}\",\"error\":\"{}\"}}",
+        st.level.as_str(),
+        st.effective_level().as_str(),
+        st.enabled,
+        st.running,
+        st.quick_mode,
+        json_escape(&st.ntp_server),
+        st.skew_ppm,
+        st.min_rtt_ms,
+        st.residual_ms,
+        st.age_sec(),
+        st.estimated_error_ms(),
+        st.is_expired(),
+        st.rounds_done,
+        st.total_rounds,
+        json_escape(&st.warning),
+        json_escape(&st.error),
+    );
+    CString::new(json).unwrap_or_default().into_raw()
+}
+
+// ---------------------------------------------------------------------------
+// Stage 1-3: Capture Session C-FFI Exports
+// ---------------------------------------------------------------------------
+
 /// Start an asynchronous trace collection session from Flutter (Android / Windows / macOS / Linux).
 /// Returns 0 on success, -1 if a session is already running.
 #[no_mangle]
@@ -56,6 +115,7 @@ pub extern "C" fn trace_client_start(
     bind_ip: *const c_char,
     initial_note: *const c_char,
 ) -> i32 {
+    let note_str = cstr_to_string(initial_note);
     let cfg = CaptureConfig {
         server_addr: cstr_to_string(server_addr),
         password: cstr_to_string(password),
@@ -71,18 +131,12 @@ pub extern "C" fn trace_client_start(
                 Some(s)
             }
         },
-        initial_note: {
-            let s = cstr_to_string(initial_note);
-            if s.trim().is_empty() {
-                None
-            } else {
-                Some(s)
-            }
+        initial_note: if note_str.trim().is_empty() {
+            None
+        } else {
+            Some(note_str.clone())
         },
-        wireless_mode: {
-            let s = cstr_to_string(initial_note);
-            s.contains("mode=wireless") || s.contains("duplex=radio")
-        },
+        wireless_mode: note_str.contains("mode=wireless") || note_str.contains("duplex=radio"),
     };
 
     let handle = Arc::new(ClientSessionHandle {
@@ -118,7 +172,7 @@ pub extern "C" fn trace_client_start(
     0
 }
 
-/// Push a physical context event note (e.g. "5G_SA PCI=308 RSRP=-87dBm" or "handover") during capture.
+/// Push a physical context event note (e.g. `RADIO_SAMPLE ...`, `TRIGGER_TDD`, or user tag).
 #[no_mangle]
 pub extern "C" fn trace_client_push_note(note: *const c_char) -> i32 {
     let text = cstr_to_string(note);
@@ -156,7 +210,7 @@ pub extern "C" fn trace_client_poll_json() -> *mut c_char {
     };
 
     let json = format!(
-        "{{\"running\":{},\"finished\":{},\"elapsed_ms\":{},\"duration_ms\":{},\"up_rate_mbps\":{:.3},\"down_rate_mbps\":{:.3},\"rtt_ms\":{:.2},\"base_rtt_ms\":{:.2},\"up_pkts\":{},\"down_pkts\":{},\"saved_server_path\":\"{}\",\"csv_preview\":\"{}\",\"error\":\"{}\"}}",
+        "{{\"running\":{},\"finished\":{},\"elapsed_ms\":{},\"duration_ms\":{},\"up_rate_mbps\":{:.3},\"down_rate_mbps\":{:.3},\"rtt_ms\":{:.2},\"base_rtt_ms\":{:.2},\"base_up_delay_ms\":{:.2},\"base_down_delay_ms\":{:.2},\"up_pkts\":{},\"down_pkts\":{},\"pmtu_bytes\":{},\"phase_label\":\"{}\",\"clock_sync_mode\":\"{}\",\"clock_check_diff_ms\":{:.2},\"tdd_count\":{},\"saved_server_path\":\"{}\",\"csv_preview\":\"{}\",\"error\":\"{}\"}}",
         snap.running,
         snap.finished,
         snap.elapsed_ms,
@@ -165,8 +219,15 @@ pub extern "C" fn trace_client_poll_json() -> *mut c_char {
         snap.down_rate_mbps,
         snap.rtt_ms,
         snap.base_rtt_ms,
+        snap.base_up_delay_ms,
+        snap.base_down_delay_ms,
         snap.up_pkts,
         snap.down_pkts,
+        snap.pmtu_bytes,
+        json_escape(&snap.phase_label),
+        json_escape(&snap.clock_sync_mode),
+        snap.clock_check_diff_ms,
+        snap.tdd_count,
         json_escape(&snap.saved_server_path),
         json_escape(&snap.csv_preview),
         json_escape(&snap.error),
@@ -199,7 +260,7 @@ pub extern "C" fn trace_client_upload_csv(
     CString::new(msg).unwrap_or_default().into_raw()
 }
 
-/// Free a C-string returned by `trace_client_poll_json` or `trace_client_upload_csv`.
+/// Free a C-string returned by FFI functions.
 #[no_mangle]
 pub extern "C" fn trace_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -211,12 +272,53 @@ pub extern "C" fn trace_string_free(ptr: *mut c_char) {
 
 #[cfg(test)]
 mod tests {
-    use super::proto::{ContextNote, RawPacketRecord, PKT_SATURATION_DATA};
-    use super::synthesizer::synthesize_lines_v2;
+    use super::clock_sync::{fit_theil_sen_clock, ClockCalibrationState, SntpAnchor};
+    use super::proto::{
+        ClockSyncLevel, ContextNote, RawPacketRecord, PKT_DRAIN_DELAY_PROBE,
+        PKT_INIT_FLOOR_PROBE, PKT_SATURATION_DATA,
+    };
+    use super::synthesizer::{synthesize_lines_v2, synthesize_lines_v2_with_sync};
 
     #[test]
-    fn test_synthesizer_multi_batch_and_drop_slots() {
-        // Construct synthetic arrivals at t=0ms, t=1ms (2 pkts @ 20ms, 1 pkt @ 30ms, plus 1 missing seq), t=2ms
+    fn test_theil_sen_clock_calibration_plan_example() {
+        // Exact 7-round 180 s numerical example from plan.md (local oscillator runs 30 ppm slow):
+        // Expected fitted skew ~ +29.92 ppm and 600s wait error < 0.2 ms!
+        let base_mono = 1_000_000_000u64;
+        let anchors = vec![
+            SntpAnchor { mono_us: base_mono + 0, utc_offset_us: 120_000, rtt_us: 2100 },
+            SntpAnchor { mono_us: base_mono + 30_000_000, utc_offset_us: 120_950, rtt_us: 2200 },
+            SntpAnchor { mono_us: base_mono + 60_000_000, utc_offset_us: 121_820, rtt_us: 2000 },
+            SntpAnchor { mono_us: base_mono + 90_000_000, utc_offset_us: 122_710, rtt_us: 2100 },
+            SntpAnchor { mono_us: base_mono + 120_000_000, utc_offset_us: 123_580, rtt_us: 2100 },
+            SntpAnchor { mono_us: base_mono + 150_000_000, utc_offset_us: 124_520, rtt_us: 2200 },
+            SntpAnchor { mono_us: base_mono + 180_000_000, utc_offset_us: 125_410, rtt_us: 2000 },
+        ];
+        let (m_ref, ref_utc, skew_ppm, res_ms) = fit_theil_sen_clock(&anchors);
+        assert_eq!(m_ref, base_mono + 180_000_000);
+        assert!(
+            (skew_ppm - 30.0).abs() < 0.5,
+            "Expected ~30 ppm skew, got {skew_ppm}"
+        );
+        assert!(res_ms < 0.2, "Expected sub-0.2 ms residual, got {res_ms}");
+
+        // Verify compensated UTC prediction 600 s later stays within 0.5 ms of true +18 ms drift
+        let cal = ClockCalibrationState {
+            level: ClockSyncLevel::OffsetAndSkew,
+            enabled: true,
+            ref_mono_us: m_ref,
+            ref_utc_us: ref_utc,
+            skew_ppm,
+            ..Default::default()
+        };
+        let m_future = m_ref + 600_000_000;
+        let true_utc_future = (m_future as i128 + 125_410 + 18_000) as u64;
+        let pred_utc = cal.mono_to_utc_us(m_future);
+        let err_us = (pred_utc as i128 - true_utc_future as i128).abs();
+        assert!(err_us < 500, "600s extrapolation error too large: {err_us} us");
+    }
+
+    #[test]
+    fn test_synthesizer_6col_multi_batch_and_drop_slots() {
         let up_records = vec![
             RawPacketRecord {
                 seq: 1,
@@ -227,7 +329,6 @@ mod tests {
                 rx_us: 21000,
                 rtt_echo_us: 40000,
             },
-            // At rel_ms = 1 (rx_us = 22000): 2 packets with 20ms transit, 1 packet with 30ms transit (tx_us shifted)
             RawPacketRecord {
                 seq: 2,
                 pkt_type: PKT_SATURATION_DATA,
@@ -246,7 +347,7 @@ mod tests {
                 rx_us: 22100,
                 rtt_echo_us: 40000,
             },
-            // seq 4 missing while standing queue is low -> becomes delay = -1 drop slot!
+            // seq 4 missing at low queue -> delay_ms = -1
             RawPacketRecord {
                 seq: 5,
                 pkt_type: PKT_SATURATION_DATA,
@@ -260,31 +361,117 @@ mod tests {
         let down_records = up_records.clone();
         let notes = vec![ContextNote {
             time_ms: 0,
-            note: "5G_SA PCI=301".to_string(),
+            note: "home_fiber_init".to_string(),
         }];
         let out = synthesize_lines_v2(&up_records, &down_records, &notes, 1000);
-        assert!(out.csv_text.starts_with("time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment\n"));
-        assert!(out.csv_text.contains("-1"), "Expected -1 drop slot in CSV:\n{}", out.csv_text);
-        assert!(out.csv_text.ends_with("1000,0,0,,,,,end\n"));
+        assert!(
+            out.csv_text
+                .starts_with("time_ms,dir,speed,delay_ms,queue_capability,comment\n"),
+            "Expected 6-column FD header, got:\n{}",
+            out.csv_text
+        );
+        assert!(out.csv_text.contains(",-1,"), "Expected -1 drop slot:\n{}", out.csv_text);
+        assert!(out.csv_text.ends_with("1000,B,0,,,end\n"));
         assert_eq!(out.summary.up_non_congestion_drops, 1);
     }
 
     #[test]
-    fn test_hmac_sha256_and_protocol_codec_roundtrip() {
+    fn test_asymmetric_ntp_owd_decomposition_and_policer_detection() {
+        // True asymmetric link: UL = 14 ms, DL = 6 ms (RTT_min = 20 ms), UL is a bufferless Policer!
+        let mut up_recs = Vec::new();
+        let mut dn_recs = Vec::new();
+        let mut seq_u = 1u32;
+        let mut seq_d = 1u32;
+
+        // 0..100 ms: floor probe (0% loss)
+        for k in 0..10u64 {
+            let t_us = k * 10_000;
+            up_recs.push(RawPacketRecord {
+                seq: seq_u,
+                pkt_type: PKT_INIT_FLOOR_PROBE,
+                cycle_id: 0,
+                size_bytes: 64,
+                tx_us: t_us,
+                rx_us: t_us + 14_000,
+                rtt_echo_us: 20_000,
+            });
+            dn_recs.push(RawPacketRecord {
+                seq: seq_d,
+                pkt_type: PKT_INIT_FLOOR_PROBE,
+                cycle_id: 0,
+                size_bytes: 64,
+                tx_us: t_us,
+                rx_us: t_us + 6_000,
+                rtt_echo_us: 20_000,
+            });
+            seq_u += 1;
+            seq_d += 1;
+        }
+        // Saturation phase: UL Policer drops every 3rd packet with ZERO queueing (< 1 ms)!
+        for k in 0..60u64 {
+            let t_us = 200_000 + k * 5_000;
+            if k % 3 != 1 {
+                up_recs.push(RawPacketRecord {
+                    seq: seq_u,
+                    pkt_type: PKT_SATURATION_DATA,
+                    cycle_id: 0,
+                    size_bytes: 1472,
+                    tx_us: t_us,
+                    rx_us: t_us + 14_200, // < 1 ms queue -> Policer!
+                    rtt_echo_us: 20_200,
+                });
+            }
+            dn_recs.push(RawPacketRecord {
+                seq: seq_d,
+                pkt_type: PKT_SATURATION_DATA,
+                cycle_id: 0,
+                size_bytes: 1472,
+                tx_us: t_us,
+                rx_us: t_us + 6_000 + (k * 400), // DL has normal FIFO bufferbloat
+                rtt_echo_us: 20_200,
+            });
+            seq_u += 1;
+            seq_d += 1;
+        }
+
+        let out = synthesize_lines_v2_with_sync(&up_recs, &dn_recs, &[], 1000, true);
+        assert!(
+            (out.summary.base_up_delay_ms - 14.0).abs() < 0.3,
+            "Expected UL 14 ms, got {}",
+            out.summary.base_up_delay_ms
+        );
+        assert!(
+            (out.summary.base_down_delay_ms - 6.0).abs() < 0.3,
+            "Expected DL 6 ms, got {}",
+            out.summary.base_down_delay_ms
+        );
+        assert_eq!(
+            out.summary.est_up_queue_packets, 0,
+            "Expected UL Policer queue_capability=0, got {}",
+            out.summary.est_up_queue_packets
+        );
+        assert_eq!(
+            out.summary.up_non_congestion_drops, 0,
+            "Policer excess drops must NOT be written as -1 physical drops!"
+        );
+        assert!(out.summary.est_down_queue_packets >= 32);
+    }
+
+    #[test]
+    fn test_hmac_sha256_and_36byte_protocol_codec_roundtrip() {
         use crate::proto::{
             hex_encode, hmac_sha256, read_frame, write_frame, RawPacketRecord, UdpProbeHeader,
             PKT_SATURATION_DATA, UDP_HEADER_BYTES, UDP_MAGIC,
         };
         use std::io::Cursor;
 
-        // 1. Verify HMAC-SHA256 determinism & password rejection
+        assert_eq!(UDP_HEADER_BYTES, 36);
         let nonce = b"0123456789abcdef-00000001";
         let tag_ok = hex_encode(&hmac_sha256(b"my-secret-pwd", nonce));
         let tag_bad = hex_encode(&hmac_sha256(b"wrong-pwd", nonce));
         assert_eq!(tag_ok.len(), 64);
         assert_ne!(tag_ok, tag_bad);
 
-        // 2. Verify UdpProbeHeader encode/decode roundtrip
         let hdr = UdpProbeHeader {
             magic: UDP_MAGIC,
             pkt_type: PKT_SATURATION_DATA,
@@ -295,13 +482,13 @@ mod tests {
             payload_len: 1472,
             tx_us: 123_456_789,
             echo_peer_tx_us: 123_400_000,
+            echo_hold_us: 845,
         };
         let mut buf = [0u8; UDP_HEADER_BYTES];
         hdr.encode(&mut buf);
-        let decoded = UdpProbeHeader::decode(&buf).expect("valid header");
+        let decoded = UdpProbeHeader::decode(&buf).expect("valid 36B header");
         assert_eq!(hdr, decoded);
 
-        // 3. Verify RawPacketRecord binary codec roundtrip
         let rec = RawPacketRecord {
             seq: 99,
             pkt_type: PKT_SATURATION_DATA,
@@ -317,7 +504,6 @@ mod tests {
         let rec2 = RawPacketRecord::decode(&bytes).expect("valid record");
         assert_eq!(rec, rec2);
 
-        // 4. Verify length-prefixed TCP frame roundtrip
         let mut stream = Vec::new();
         write_frame(&mut stream, b"AUTH token dataset scenario 60000 100").unwrap();
         let mut cursor = Cursor::new(stream);
@@ -327,37 +513,23 @@ mod tests {
 
     #[test]
     fn test_clock_skew_removal_and_overflow_vs_channel_loss_separation() {
-        use crate::proto::{ContextNote, RawPacketRecord, PKT_DRAIN_DELAY_PROBE, PKT_SATURATION_DATA};
-        use crate::synthesizer::synthesize_lines_v2;
-
-        // Simulate 4 seconds (2 cycles of 2000ms) with a +2.0 ms/sec clock drift between sender and receiver,
-        // a 20 ms true base RTT (10 ms one-way), a non-congestion wireless drop at low queue (seq=2),
-        // and a congestion overflow drop at peak queue (seq=50) + dynamic queue change in cycle 2.
         let mut up_recs = Vec::new();
         let base_one_way_us = 10_000u64;
 
-        // Cycle 0 (0..2000ms): low queue at start (seq 1, seq 3 -> seq 2 dropped on wireless channel!)
         for &(seq, t_ms, qdelay_ms, ptype) in &[
             (1u32, 0u64, 0u64, PKT_SATURATION_DATA),
-            // seq 2 missing at t=0ms while qdelay=0ms -> MUST be classified as non-congestion loss (-1)!
             (3, 1, 0, PKT_SATURATION_DATA),
-            // At t=1ms, another packet arrives with +12ms HARQ retransmission stall
             (4, 1, 12, PKT_SATURATION_DATA),
-            // Ramp up to peak standing queue (40ms bufferbloat at t=1000..1500ms)
             (10, 1000, 40, PKT_SATURATION_DATA),
             (11, 1010, 40, PKT_SATURATION_DATA),
             (12, 1020, 40, PKT_SATURATION_DATA),
-            // seq 13 missing while standing qdelay == 40ms (100% of max_qd) -> congestion overflow drop, NOT -1!
             (14, 1030, 40, PKT_SATURATION_DATA),
-            // Drain slot at t=1900ms: queue drains back to 0ms
             (15, 1900, 0, PKT_DRAIN_DELAY_PROBE),
-            // Cycle 1 (2000..4000ms): deeper queue (80ms standing queue)
             (16, 2100, 0, PKT_SATURATION_DATA),
             (17, 2500, 80, PKT_SATURATION_DATA),
             (18, 3900, 0, PKT_DRAIN_DELAY_PROBE),
         ] {
             let tx_us = t_ms * 1000 + 1000;
-            // Inject synthetic clock drift: +2000 us per second of tx_us
             let clock_drift_us = (tx_us * 2) / 1000;
             let rx_us = tx_us + base_one_way_us + qdelay_ms * 1000 + clock_drift_us;
             up_recs.push(RawPacketRecord {
@@ -372,27 +544,33 @@ mod tests {
         }
 
         let notes = vec![
-            ContextNote { time_ms: 0, note: "5G_SA_start".to_string() },
-            ContextNote { time_ms: 2000, note: "handover_deeper_buffer".to_string() },
+            ContextNote {
+                time_ms: 0,
+                note: "wired_start".to_string(),
+            },
+            ContextNote {
+                time_ms: 2000,
+                note: "deeper_buffer".to_string(),
+            },
         ];
         let out = synthesize_lines_v2(&up_recs, &up_recs, &notes, 4000);
 
-        // 1. Only seq=2 (low-queue loss) is counted as non-congestion drop; seq=13 (peak-queue overflow) is excluded!
         assert_eq!(out.summary.up_non_congestion_drops, 1);
-        // 2. Clock skew is removed so base delay remains 10.0 ms
         assert!((out.summary.base_up_delay_ms - 10.0).abs() < 0.5);
-        // 3. Same-millisecond multi-row batches at t=1ms (drop slot -1, normal 10ms, and HARQ 22ms)
-        let t1_rows: Vec<&str> = out.csv_text.lines().filter(|l| l.starts_with("1,")).collect();
+        let t1_rows: Vec<&str> = out.csv_text.lines().filter(|l| l.starts_with("1,U,")).collect();
         assert!(
             t1_rows.len() >= 2,
-            "Expected multiple rows at t=1ms for drop/normal/HARQ batches, got:\n{}",
+            "Expected multiple U rows at t=1ms for drop/normal/stall batches, got:\n{}",
             out.csv_text
         );
     }
 
     #[test]
-    fn test_live_server_client_auth_and_auto_save() {
-        use crate::engine::{handle_server_client, run_capture_client, CaptureConfig, ClientSessionHandle, LiveTelemetry};
+    fn test_live_server_client_auth_pmtu_and_6col_auto_save() {
+        use crate::engine::{
+            handle_server_client, run_capture_client, CaptureConfig, ClientSessionHandle,
+            LiveTelemetry,
+        };
         use std::fs;
         use std::io;
         use std::net::TcpListener;
@@ -403,13 +581,11 @@ mod tests {
 
         let listener = match TcpListener::bind("127.0.0.1:0") {
             Ok(l) => l,
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                // Restricted CI/sandbox environment with socket bind disabled; skip socket test.
-                return;
-            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return,
             Err(e) => panic!("unexpected bind error: {e}"),
         };
-        let tmp_dir = std::env::temp_dir().join(format!("trace_core_test_{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("trace_core_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -426,7 +602,7 @@ mod tests {
             password: "test-pass-123".to_string(),
             dataset: "field_test".to_string(),
             scenario: "loopback_capture".to_string(),
-            duration_ms: 400,
+            duration_ms: 450,
             max_rate_mbps: 24,
             bind_ip: None,
             initial_note: Some("Windows_Ethernet_1Gbps".to_string()),
@@ -438,7 +614,7 @@ mod tests {
             notes: Arc::new(Mutex::new(Vec::new())),
             start_instant: Instant::now(),
         });
-        handle.push_note("handover_PCI_101_to_102".to_string());
+        handle.push_note("manual_event_tag".to_string());
 
         let tel = match run_capture_client(cfg, handle) {
             Ok(t) => t,
@@ -447,13 +623,15 @@ mod tests {
         };
         let saved_path = srv_thread.join().unwrap();
 
-        assert!(saved_path.is_file(), "Server must save Lines v2 CSV automatically");
+        assert!(saved_path.is_file());
         assert!(saved_path.to_string_lossy().ends_with(".fd.csv"));
+        assert!(tel.pmtu_bytes >= 1200 && tel.pmtu_bytes <= 1472);
         assert_eq!(tel.saved_server_path, saved_path.to_string_lossy());
         let csv_content = fs::read_to_string(&saved_path).unwrap();
-        assert!(csv_content.starts_with("time,up_cap,down_cap,up_delay,down_delay,up_queue,down_queue,comment\n"));
+        assert!(csv_content
+            .starts_with("time_ms,dir,speed,delay_ms,queue_capability,comment\n"));
         assert!(csv_content.contains("Windows_Ethernet_1Gbps"));
-        assert!(csv_content.trim_end().ends_with(",0,0,,,,,end"));
+        assert!(csv_content.trim_end().ends_with(",B,0,,,end"));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
@@ -491,15 +669,15 @@ mod tests {
             },
             ContextNote {
                 time_ms: 0,
-                note: "RADIO_SAMPLE tech=WIFI ssid=HomeMesh id=AP_Room_5G rssi=-50 rsrq=-3 sinr=34 tx_mbps=600 rx_mbps=866 freq=5180 bw=80 sta_cnt=2 qdisc=FIFO".to_string(),
+                note: "RADIO_SAMPLE tech=WIFI6 ssid=HomeMesh id=AP_Room_5G rssi=-50 rsrq=-3 sinr=34 tx_mbps=600 rx_mbps=866 freq=5180 bw=80 sta_cnt=2 gw_rtt=3.2 gw_p10=2.1 gw_p90=4.5 qdisc=FIFO".to_string(),
             },
             ContextNote {
                 time_ms: 500,
-                note: "RADIO_SAMPLE tech=WIFI ssid=HomeMesh id=AP_Hall_24G rssi=-64 rsrq=-5 sinr=20 tx_mbps=72 rx_mbps=144 freq=2412 bw=20".to_string(),
+                note: "RADIO_SAMPLE tech=WIFI5 ssid=HomeMesh id=AP_Hall_24G rssi=-64 rsrq=-5 sinr=20 tx_mbps=72 rx_mbps=144 freq=2412 bw=20 gw_rtt=5.8 gw_p10=3.0 gw_p90=11.0".to_string(),
             },
             ContextNote {
                 time_ms: 1000,
-                note: "RADIO_SAMPLE tech=NR_TDD id=PCI_108 rssi=-82 rsrq=-12 sinr=16 tx_mbps=48 rx_mbps=120 freq=3500 bw=100 tdd_ul=0.20".to_string(),
+                note: "RADIO_SAMPLE tech=NR_TDD id=PCI_108 rssi=-82 rsrq=-12 sinr=16 tx_mbps=48 rx_mbps=120 freq=3500 bw=100 tdd_ul=0.20 cqi=11".to_string(),
             },
         ];
 
@@ -509,11 +687,12 @@ mod tests {
         ));
         assert!(out.csv_text.contains("ROAM_HOLD_35MS"));
         assert!(out.csv_text.contains("HARD_HO_FLUSH"));
+        assert!(out.csv_text.contains("cqi=11"));
         assert!(out.csv_text.contains(",END,end\n"));
     }
 
     #[test]
-    fn test_wireless_tdd_probing_eta_hd_and_17col_carry_forward() {
+    fn test_wireless_tdd_probing_eta_hd_elastic_and_17col_carry_forward() {
         use crate::proto::{
             ContextNote, RawPacketRecord, PKT_LIGHT_TRAIN, PKT_TDD_CONCURRENT, PKT_TDD_DL,
             PKT_TDD_UL,
@@ -522,7 +701,7 @@ mod tests {
 
         let mut up_recs = Vec::new();
         let mut down_recs = Vec::new();
-        // Phase 1 DL-only saturation: 20 pkts over 100 ms (~2.4 Mbps synthetic, 10 ms queueing ramp -> ~2 pkts)
+        // Phase 1 DL-only saturation: ~240 Mbps (200 pkts over 10 ms)
         for i in 0..20u32 {
             let tx_us = (i as u64) * 5_000;
             let q_us = (i as u64) * 500;
@@ -538,7 +717,7 @@ mod tests {
         }
         // Light packet train: first packet has +8 ms wake-up spike
         for i in 0..6u32 {
-            let tx_us = 750_000 + (i as u64) * 2_000;
+            let tx_us = 830_000 + (i as u64) * 2_000;
             let spike_us = if i == 0 { 8_000 } else { 0 };
             down_recs.push(RawPacketRecord {
                 seq: 100 + i,
@@ -552,7 +731,7 @@ mod tests {
         }
         // Phase 3 UL-only saturation
         for i in 0..20u32 {
-            let tx_us = 850_000 + (i as u64) * 5_000;
+            let tx_us = 900_000 + (i as u64) * 5_000;
             let q_us = (i as u64) * 300;
             up_recs.push(RawPacketRecord {
                 seq: i + 1,
@@ -564,9 +743,9 @@ mod tests {
                 rtt_echo_us: 4_000,
             });
         }
-        // Phase 4b concurrent window: both DL & UL drop to ~42% -> eta_hd ~ 0.84
+        // Phase 4b concurrent window -> eta_hd ~ 0.84
         for i in 0..8u32 {
-            let tx_us = 1_750_000 + (i as u64) * 12_000;
+            let tx_us = 1_850_000 + (i as u64) * 12_000;
             down_recs.push(RawPacketRecord {
                 seq: 200 + i,
                 pkt_type: PKT_TDD_CONCURRENT,
@@ -599,10 +778,12 @@ mod tests {
         ];
 
         let out = synthesize_radio_mobility_v2(&up_recs, &down_recs, &notes, 2000);
-        assert!(out.csv_text.contains("eta_hd="), "Expected eta_hd in comment:\n{}", out.csv_text);
-        assert!(out.csv_text.contains("wake_ms="), "Expected wake_ms in comment:\n{}", out.csv_text);
-        // Second row at t=1000 should carry forward unchanged columns (tech/ssid/ap_id/freq/bw empty!)
+        assert!(out.csv_text.contains("eta_hd="), "Expected eta_hd:\n{}", out.csv_text);
+        assert!(out.csv_text.contains("wake_ms="), "Expected wake_ms:\n{}", out.csv_text);
         let row_1000 = out.csv_text.lines().find(|l| l.starts_with("1000,")).unwrap();
-        assert!(row_1000.starts_with("1000,,,,,,-65,22,"), "Carry-forward failed: {row_1000}");
+        assert!(
+            row_1000.starts_with("1000,,,,,,-65,22,"),
+            "Carry-forward failed: {row_1000}"
+        );
     }
 }

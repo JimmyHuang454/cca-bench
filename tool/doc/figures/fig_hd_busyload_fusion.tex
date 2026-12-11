@@ -1,0 +1,136 @@
+% !TEX program = xelatex
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath}
+\usepackage[scheme=plain]{ctex}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\definecolor{pblue}{RGB}{36,105,179}
+\definecolor{pteal}{RGB}{0,132,120}
+\definecolor{pnavy}{RGB}{25,58,108}
+\definecolor{pamber}{RGB}{217,119,24}
+\definecolor{pcrimson}{RGB}{192,50,50}
+\definecolor{pplum}{RGB}{123,78,158}
+\definecolor{pslate}{RGB}{88,98,110}
+\definecolor{bglight}{RGB}{248,250,252}
+
+\tikzset{
+  >={Stealth[length=5.5pt,width=3.8pt]},
+  colframe/.style={draw=#1!65,fill=#1!3,rounded corners=5pt,line width=0.9pt},
+  srcbox/.style={draw=#1!85!black,fill=#1!9,rounded corners=3.5pt,line width=0.8pt,align=left,font=\scriptsize,text width=4.85cm,minimum height=1.32cm,inner sep=4.5pt},
+  eqbox/.style={draw=#1!85!black,fill=white,rounded corners=3.5pt,line width=0.8pt,align=left,font=\scriptsize,text width=8.15cm,minimum height=1.32cm,inner sep=4.5pt},
+  outbox/.style={draw=#1!85!black,fill=#1!10,rounded corners=3.5pt,line width=0.85pt,align=left,font=\scriptsize,text width=4.45cm,inner sep=5pt},
+  arr/.style={->,line width=1.15pt,draw=pnavy!80},
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\small]
+
+  % 总标题
+  \node[font=\normalsize\bfseries,text=pnavy] at (10.35, 8.75) {四级可信度 \texttt{busy\_load} 采集、数学融合与 \texttt{*.hd.csv} 落盘流水线};
+
+  % ====== 左列：四级原始空口观测源 ======
+  \draw[colframe=pnavy] (0.0, 1.15) rectangle (5.45, 8.25);
+  \fill[pnavy!12,rounded corners=4pt] (0.05, 7.70) rectangle (5.40, 8.20);
+  \node[font=\footnotesize\bfseries,text=pnavy] at (2.72, 7.95) {终端原始空口观测源（降序）};
+
+  \node[srcbox=pteal] (s1) at (2.72, 6.72) {
+    \textbf{L1：硬件 CCA 计数器（Linux / Root）}\\[2pt]
+    {\tiny \texttt{iw dev wlan0 survey dump} 两次差分}\\
+    {\tiny 读出 $\Delta t_{\mathrm{active}},\,\Delta t_{\mathrm{busy}},\,\Delta t_{\mathrm{tx}},\,\Delta t_{\mathrm{rx}}$}
+  };
+  \node[srcbox=pblue] (s2) at (2.72, 5.10) {
+    \textbf{L2：802.11e QBSS Load IE（免 Root）}\\[2pt]
+    {\tiny Beacon \texttt{ID=11} 第 3 字节：$u_{\mathrm{raw}}\in[0,255]$}\\
+    {\tiny 同步读出 AP 关联终端数 \texttt{sta\_cnt}}
+  };
+  \node[srcbox=pamber] (s3) at (2.72, 3.48) {
+    \textbf{L3：第一跳网关探针 + 同频 OBSS}\\[2pt]
+    {\tiny 每 45\,ms 轻探针（占空 $<0.05\%$）$\to P_{10},P_{50},P_{90}$}\\
+    {\tiny 扫描重叠信道邻区 AP 数 $N_{\mathrm{obss}}$}
+  };
+  \node[srcbox=pplum] (s4) at (2.72, 1.88) {
+    \textbf{L4：4G / 5G 蜂窝物理负载（免 Root）}\\[2pt]
+    {\tiny \texttt{TelephonyManager} 读取 \texttt{RSRQ}（dB）}\\
+    {\tiny 100\,ms 心跳窗单向极差均值 $\Delta d_{\mathrm{hb}}$}
+  };
+
+  % ====== 中列：四级择优融合公式 ======
+  \draw[colframe=pteal] (6.10, 1.15) rectangle (14.85, 8.25);
+  \fill[pteal!12,rounded corners=4pt] (6.15, 7.70) rectangle (14.80, 8.20);
+  \node[font=\footnotesize\bfseries,text=pteal!90!black] at (10.48, 7.95) {四级择优数学融合（Wi-Fi: L1$>$L2$>$L3；蜂窝: L4）};
+
+  \node[eqbox=pteal] (e1) at (10.48, 6.72) {
+    \textbf{L1（\texttt{src=CCA}，显式扣除本机收发占空）}\\[2pt]
+    {\tiny $\Delta_{\mathrm{ext}}=\Delta t_{\mathrm{busy}}-(\Delta t_{\mathrm{tx}}+\Delta t_{\mathrm{rx}})$（若 $\le 0$ 取 $\Delta t_{\mathrm{busy}}/2$）}\\
+    {\tiny $\rho_{\mathrm{L1}}=\mathrm{clip}(\Delta_{\mathrm{ext}}/\Delta t_{\mathrm{active}},\,0.02,\,0.95)$}
+  };
+  \node[eqbox=pblue] (e2) at (10.48, 5.10) {
+    \textbf{L2（\texttt{src=QBSS}，65\% AP 硬件 + 35\% 网关抖动校验）}\\[2pt]
+    {\tiny $\rho_{\mathrm{qbss}}=\mathrm{clip}(u_{\mathrm{raw}}/255,\,0,\,0.92)$,\quad $\rho_{\mathrm{aux}}=\mathrm{clip}(S_{\mathrm{gw}}/18,\,0,\,0.85)$}\\
+    {\tiny $\rho_{\mathrm{L2}}=\mathrm{clip}(\max(0.65\,\rho_{\mathrm{qbss}}+0.35\,\rho_{\mathrm{aux}},\,\rho_{\mathrm{obss}}),\,0.02,\,0.92)$}
+  };
+  \node[eqbox=pamber] (e3) at (10.48, 3.48) {
+    \textbf{L3（\texttt{src=GW\_PROBE}，纯无线 1 跳退避 + 邻区保底）}\\[2pt]
+    {\tiny $\rho_{\mathrm{gw}}=\max(\mathrm{clip}((P_{50}^{\mathrm{gw}}-2)/20,\,0,\,0.85),\,\mathrm{clip}(S_{\mathrm{gw}}/18,\,0,\,0.85))$}\\
+    {\tiny $\rho_{\mathrm{L3}}=\mathrm{clip}(\max(\rho_{\mathrm{gw}},\,\rho_{\mathrm{obss}}),\,0.02,\,0.90)$（无网关探针退化 \texttt{src=PROBE}）}
+  };
+  \node[eqbox=pplum,align=flush left] (e4) at (10.48, 1.88) {
+    \textbf{L4（\texttt{src=RSRQ}，PRB 负载线性映射 + 50\% 心跳抖动）}\\[2pt]
+    {\tiny $\rho_{\mathrm{rsrq}}=\mathrm{clip}(\max(0,|\mathrm{RSRQ}|-4)/16,0,0.85)$，\;$\rho_{\mathrm{jit}}=\mathrm{clip}(\Delta d_{\mathrm{hb}}/25,0,0.85)$}\\
+    {\tiny $\rho_{\mathrm{L4}}=\mathrm{clip}(0.5\,\rho_{\mathrm{rsrq}}+0.5\,\rho_{\mathrm{jit}},\,0.02,\,0.90)$}
+  };
+
+  % ====== 右列：公共辅助量 + 去抖压缩输出 ======
+  \draw[colframe=pamber] (15.55, 1.15) rectangle (20.70, 8.25);
+  \fill[pamber!14,rounded corners=4pt] (15.60, 7.70) rectangle (20.65, 8.20);
+  \node[font=\footnotesize\bfseries,text=pamber!90!black] at (18.12, 7.95) {公共辅助量与压缩落盘};
+
+  \node[outbox=pslate,align=flush left,minimum height=1.75cm] (aux) at (18.12, 6.50) {
+    \textbf{Wi-Fi 公共辅助量}\\[2pt]
+    {\tiny 退避：$S_{\mathrm{gw}}=\max(0,P_{90}^{\mathrm{gw}}-P_{10}^{\mathrm{gw}})$}\\
+    {\tiny 邻区：$\rho_{\mathrm{obss}}=\min(0.025 N_{\mathrm{obss}},0.30)$}\\
+    {\tiny 注：L2/L3 轻探针占空 $<0.05\%$，无需再减}
+  };
+
+  \node[outbox=pnavy,align=center,minimum height=1.45cm] (gate) at (18.12, 4.38) {
+    \textbf{变化驱动去抖阈值}\\[2pt]
+    {\tiny 与上一有效行对比：}\\
+    {\tiny $|\Delta\texttt{busy\_load}| \ge 0.08$}\\
+    {\tiny 满足则输出新行，否则留空延续}
+  };
+
+  \node[outbox=pcrimson,align=center,minimum height=1.75cm] (csv) at (18.12, 2.25) {
+    \textbf{写入 \texttt{*.hd.csv}}\\[2pt]
+    {\tiny \texttt{busy\_load} $\in [0.02,\,0.95]$}\\
+    {\tiny \texttt{comment} 标注可信源标签：}\\
+    {\tiny \texttt{src=CCA | QBSS | GW\_PROBE}}\\
+    {\tiny \texttt{src=PROBE | RSRQ}}
+  };
+
+  % ====== 连线 ======
+  \draw[arr,pteal!85!black] (s1.east) -- (e1.west);
+  \draw[arr,pblue!85!black] (s2.east) -- (e2.west);
+  \draw[arr,pamber!85!black] (s3.east) -- (e3.west);
+  \draw[arr,pplum!85!black] (s4.east) -- (e4.west);
+
+  % 中列到右列去抖门控汇聚
+  \coordinate (bus) at (15.20, 4.38);
+  \draw[line width=1.1pt,pnavy!70] (e1.east) -- ++(0.35,0) |- (bus);
+  \draw[line width=1.1pt,pnavy!70] (e2.east) -- ++(0.35,0) |- (bus);
+  \draw[line width=1.1pt,pnavy!70] (e3.east) -- ++(0.35,0) |- (bus);
+  \draw[line width=1.1pt,pnavy!70] (e4.east) -- ++(0.35,0) |- (bus);
+  \draw[arr] (bus) -- (gate.west);
+
+  \draw[->,line width=0.9pt,dashed,pslate] (aux.west) -- ++(-0.18,0) |- ([yshift=3.5mm]e2.east);
+  \draw[arr,pcrimson!85!black] (gate.south) -- (csv.north);
+
+  % 底部说明横条（显式换行，避免居中拉伸）
+  \node[draw=pnavy!55,fill=bglight,rounded corners=3.5pt,line width=0.75pt,font=\scriptsize,text=pnavy,align=center,minimum width=20.7cm,inner sep=4.5pt] at (10.35, 0.42) {
+    \textbf{数值闭环示例（咖啡馆免 Root L2）}：\texttt{QBSS}=44\%（$\rho_{\mathrm{qbss}}=0.44$）+ 网关探针 $P_{10}=2.1$\,ms、$P_{90}=9.0$\,ms（$S_{\mathrm{gw}}=6.9$\,ms $\to \rho_{\mathrm{aux}}=0.383$）\\[1.5pt]
+    + 同频邻区 $N_{\mathrm{obss}}=4$（$\rho_{\mathrm{obss}}=0.10$）$\Longrightarrow \texttt{busy\_load}=\max(0.65\times0.44+0.35\times0.383,\;0.10)=\mathbf{0.42}$（\texttt{src=QBSS}）
+  };
+
+\end{tikzpicture}
+\end{document}

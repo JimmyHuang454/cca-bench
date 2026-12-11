@@ -147,10 +147,25 @@ class HalfDuplexAirMedium : public ns3::Object
         {
             const double linSinr = std::pow(10.0, std::clamp(m_curRow.sinrDb, -5.0, 35.0) / 10.0);
             const double se = std::clamp(0.95 * std::log2(1.0 + linSinr), 0.35, 7.2);
-            const double soloMbps =
-                std::max(4.0, static_cast<double>(std::max(5U, m_curRow.bwMhz)) * 0.85 * se) *
-                (isUplink ? m_curRow.ulScale : m_curRow.dlScale);
-            const double effMbps = std::max(0.5, soloMbps * m_cellFastFade);
+            double slotMbps =
+                std::max(4.0, static_cast<double>(std::max(5U, m_curRow.bwMhz)) * 0.85 * se);
+            if (isUplink && m_curRow.ulRefMbps > 0.0)
+            {
+                const double ulFrac = IsTddTech(m_curRow.tech)
+                                          ? std::clamp((m_curRow.tddUlRatio > 0.0) ? m_curRow.tddUlRatio : 0.20, 0.08, 0.80)
+                                          : 1.0;
+                slotMbps = m_curRow.ulRefMbps / ulFrac;
+            }
+            else if (!isUplink && m_curRow.dlRefMbps > 0.0)
+            {
+                const double dlFrac = IsTddTech(m_curRow.tech)
+                                          ? std::max(0.10, 1.0 - std::clamp((m_curRow.tddUlRatio > 0.0) ? m_curRow.tddUlRatio : 0.20, 0.08, 0.80) - 0.05)
+                                          : 1.0;
+                slotMbps = m_curRow.dlRefMbps / dlFrac;
+            }
+            const double scaledMbps =
+                slotMbps * (isUplink ? m_curRow.ulScale : m_curRow.dlScale);
+            const double effMbps = std::max(0.5, scaledMbps * m_cellFastFade);
             return (static_cast<double>(pktBytes) * 8.0) / (effMbps * 1000.0);
         }
         const double cMbps = isUplink ? ulMbps : dlMbps;

@@ -56,6 +56,12 @@ IsCopaV4Name(const std::string& cc)
     return cc.rfind("copa-auto-v4", 0) == 0 || cc.rfind("copa_auto_v4", 0) == 0;
 }
 
+bool
+IsCopaV5Name(const std::string& cc)
+{
+    return cc.rfind("copa-auto-v5", 0) == 0 || cc.rfind("copa_auto_v5", 0) == 0;
+}
+
 std::string
 ResolveCcTypeName(const std::string& raw)
 {
@@ -68,6 +74,7 @@ ResolveCcTypeName(const std::string& raw)
     if (cc == "newreno") return "ns3::TcpNewReno";
     if (cc == "copa" || cc == "copa-nc" || cc == "copa_nc" || cc == "copa+nosw")
         return "ns3::TcpCopa";
+    if (IsCopaV5Name(cc)) return "ns3::TcpCopaAutoV5";
     if (IsCopaV4Name(cc)) return "ns3::TcpCopaAutoV4";
     if (IsCopaV3Name(cc)) return "ns3::TcpCopaAutoV3";
     if (cc == "copa-auto-v2" || cc == "copa_auto_v2") return "ns3::TcpCopaAutoV2";
@@ -81,7 +88,37 @@ void
 ConfigureCcDefaults(const std::string& raw)
 {
     const std::string cc = LowerAscii(raw);
-    if (IsCopaV4Name(cc))
+    if (IsCopaV5Name(cc))
+    {
+        const bool modeSwitching =
+            (cc.find("+nosw") == std::string::npos && cc.find("_nc") == std::string::npos &&
+             cc.find("-nc") == std::string::npos);
+        const int32_t jitterUs = (cc.find("_j0") != std::string::npos) ? 0 : -1;
+        uint32_t thetaMilli = 500U;
+        const size_t tpos = cc.find("_theta");
+        if (tpos != std::string::npos)
+        {
+            size_t p = tpos + 6;
+            size_t end = p;
+            while (end < cc.size() && std::isdigit(static_cast<unsigned char>(cc[end])))
+            {
+                ++end;
+            }
+            if (end > p)
+            {
+                const unsigned long parsed = std::stoul(cc.substr(p, end - p));
+                if (parsed >= 10UL && parsed <= 995UL)
+                {
+                    thetaMilli = static_cast<uint32_t>(parsed);
+                }
+            }
+        }
+        Config::SetDefault("ns3::TcpCopaAutoV5::ModeSwitching", BooleanValue(modeSwitching));
+        Config::SetDefault("ns3::TcpCopaAutoV5::JitterUs", IntegerValue(jitterUs));
+        Config::SetDefault("ns3::TcpCopaAutoV5::ThetaMilli", UintegerValue(thetaMilli));
+        Config::SetDefault("ns3::TcpCopaAutoV5::CopaClockUs", UintegerValue(1U));
+    }
+    else if (IsCopaV4Name(cc))
     {
         const bool modeSwitching =
             (cc.find("+nosw") == std::string::npos && cc.find("_nc") == std::string::npos &&

@@ -39,13 +39,18 @@ class ParsedSlotRow {
 
   final String comment;
   final bool isEndRow;
-  // Wireless-native fields (populated for datasets/wireless/*.csv)
+  // Wireless-native fields (populated for datasets/wireless/*.hd.csv)
   final String wirelessTech;
   final String wirelessApId;
   final int wirelessFreqMhz;
+  final int wirelessBwMhz;
   final double wirelessRssiDbm;
   final double wirelessSinrDb;
   final double wirelessBusyLoad;
+  final int wirelessBgUsers;
+  final String wirelessBgMode;
+  final String wirelessApQdisc;
+  final double wirelessTddUlRatio;
   final String wirelessEvent;
   final String wirelessRawComment;
 
@@ -75,9 +80,14 @@ class ParsedSlotRow {
     this.wirelessTech = '',
     this.wirelessApId = '',
     this.wirelessFreqMhz = 0,
+    this.wirelessBwMhz = 0,
     this.wirelessRssiDbm = -65.0,
     this.wirelessSinrDb = 25.0,
     this.wirelessBusyLoad = 0.0,
+    this.wirelessBgUsers = 0,
+    this.wirelessBgMode = '',
+    this.wirelessApQdisc = '',
+    this.wirelessTddUlRatio = 0.0,
     this.wirelessEvent = '',
     this.wirelessRawComment = '',
   });
@@ -202,6 +212,11 @@ class ParsedLinesV2Summary {
         header.contains('rssi_dbm') && header.contains('ap_id');
     if (isWirelessFormat) {
       return _parseWirelessFormat(header, rawLines);
+    }
+    final is6ColFdFormat = header.contains('dir') &&
+        (header.contains('speed') || header.contains('delay_ms'));
+    if (is6ColFdFormat) {
+      return _parse6ColFdFormat(header, rawLines);
     }
     final tIdx = header.indexOf('time');
     final capIdx = header.indexOf('cap');
@@ -445,22 +460,266 @@ class ParsedLinesV2Summary {
     );
   }
 
-  /// Parse pure Wireless Mobility CSV (`datasets/wireless/*.csv`) into the unified visualizer model
-  /// so scorecard, timeline chart, filter chips, and semantic badges work seamlessly for both formats!
+  /// Parse standard 6-column Full-Duplex `*.fd.csv` (`time_ms,dir,speed,delay_ms,queue_capability,comment`).
+  static ParsedLinesV2Summary _parse6ColFdFormat(
+    List<String> header,
+    List<String> rawLines,
+  ) {
+    final tIdx = header.contains('time_ms')
+        ? header.indexOf('time_ms')
+        : header.indexOf('time');
+    final dirIdx = header.indexOf('dir');
+    final spdIdx = header.indexOf('speed');
+    final dIdx = header.contains('delay_ms')
+        ? header.indexOf('delay_ms')
+        : header.indexOf('delay');
+    final qIdx = header.contains('queue_capability')
+        ? header.indexOf('queue_capability')
+        : header.indexOf('queue');
+    final cmtIdx = header.indexOf('comment');
+
+    String cell(List<String> f, int idx) =>
+        (idx >= 0 && idx < f.length) ? f[idx].trim() : '';
+
+    final msCounts = <int, int>{};
+    final rowFields = <List<String>>[];
+    for (var i = 1; i < rawLines.length; i++) {
+      final f = _splitCsvLine(rawLines[i]);
+      rowFields.add(f);
+      final t = int.tryParse(cell(f, tIdx)) ?? 0;
+      msCounts[t] = (msCounts[t] ?? 0) + 1;
+    }
+
+    var lastUpCap = 0.0;
+    var lastDownCap = 0.0;
+    var lastUpDelay = 10.0;
+    var lastDownDelay = 10.0;
+    var lastUpQueue = 400;
+    var lastDownQueue = 400;
+    var initUpQ = 400;
+    var initDownQ = 400;
+    var gotInitUpQ = false;
+    var gotInitDownQ = false;
+    var minUpD = double.infinity;
+    var maxUpD = 0.0;
+    var minDownD = double.infinity;
+    var maxDownD = 0.0;
+    var upDropPkts = 0;
+    var downDropPkts = 0;
+
+    final msSeenSoFar = <int, int>{};
+    final parsedRows = <ParsedSlotRow>[];
+    var prevUpT = -1;
+    var prevDownT = -1;
+
+    for (var i = 0; i < rowFields.length; i++) {
+      final f = rowFields[i];
+      final t = int.tryParse(cell(f, tIdx)) ?? 0;
+      final dir = cell(f, dirIdx).toUpperCase();
+      final isU = dir == 'U' || dir == 'B';
+      final isD = dir == 'D' || dir == 'B';
+      final batchIdx = (msSeenSoFar[t] ?? 0) + 1;
+      msSeenSoFar[t] = batchIdx;
+      final totalInMs = msCounts[t] ?? 1;
+
+      final spdS = cell(f, spdIdx);
+      final dS = cell(f, dIdx);
+      final qS = cell(f, qIdx);
+      final comment = cell(f, cmtIdx);
+
+      final expSpd = spdS.isNotEmpty ? double.tryParse(spdS) : null;
+      final expD = dS.isNotEmpty ? double.tryParse(dS) : null;
+      final expQ = qS.isNotEmpty ? int.tryParse(qS) : null;
+
+      final expUpCap = isU ? expSpd : null;
+      final expDownCap = isD ? expSpd : null;
+      final expUpDelay = isU ? expD : null;
+      final expDownDelay = isD ? expD : null;
+      final expUpQ = isU ? expQ : null;
+      final expDownQ = isD ? expQ : null;
+
+      if (expUpQ != null) {
+        lastUpQueue = expUpQ;
+        if (!gotInitUpQ) {
+          initUpQ = expUpQ;
+          gotInitUpQ = true;
+        }
+      }
+      if (expDownQ != null) {
+        lastDownQueue = expDownQ;
+        if (!gotInitDownQ) {
+          initDownQ = expDownQ;
+          gotInitDownQ = true;
+        }
+      }
+
+      final isUpDrop = expUpDelay != null && expUpDelay < 0;
+      final isDownDrop = expDownDelay != null && expDownDelay < 0;
+
+      final prevUpD = lastUpDelay;
+      final prevDownD = lastDownDelay;
+      if (expUpDelay != null && expUpDelay >= 0) lastUpDelay = expUpDelay;
+      if (expDownDelay != null && expDownDelay >= 0) lastDownDelay = expDownDelay;
+
+      final upDelayDelta =
+          (i > 0 && !isUpDrop && expUpDelay != null) ? (lastUpDelay - prevUpD) : 0.0;
+      final downDelayDelta = (i > 0 && !isDownDrop && expDownDelay != null)
+          ? (lastDownDelay - prevDownD)
+          : 0.0;
+
+      if (isU && !isUpDrop) {
+        minUpD = math.min(minUpD, lastUpDelay);
+        maxUpD = math.max(maxUpD, lastUpDelay);
+      }
+      if (isD && !isDownDrop) {
+        minDownD = math.min(minDownD, lastDownDelay);
+        maxDownD = math.max(maxDownD, lastDownDelay);
+      }
+
+      final sameUpTick = (t == prevUpT);
+      final sameDownTick = (t == prevDownT);
+      final double effUpCap;
+      if (expUpCap != null) {
+        effUpCap = expUpCap;
+        if (!isUpDrop) {
+          lastUpCap = sameUpTick ? (lastUpCap + expUpCap) : expUpCap;
+        }
+      } else {
+        effUpCap = lastUpCap;
+      }
+
+      final double effDownCap;
+      if (expDownCap != null) {
+        effDownCap = expDownCap;
+        if (!isDownDrop) {
+          lastDownCap = sameDownTick ? (lastDownCap + expDownCap) : expDownCap;
+        }
+      } else {
+        effDownCap = lastDownCap;
+      }
+
+      if (isUpDrop && effUpCap > 0) upDropPkts += effUpCap.round();
+      if (isDownDrop && effDownCap > 0) downDropPkts += effDownCap.round();
+
+      final isEndRow =
+          (i == rowFields.length - 1) && dir == 'B' && expSpd == 0.0;
+
+      parsedRows.add(
+        ParsedSlotRow(
+          rowIndex: i + 1,
+          timeMs: t,
+          batchIndexInMs: batchIdx,
+          totalBatchesInMs: totalInMs,
+          explicitUpCap: expUpCap,
+          effectiveUpCap: effUpCap,
+          explicitDownCap: expDownCap,
+          effectiveDownCap: effDownCap,
+          explicitUpDelay: expUpDelay,
+          effectiveUpDelay: lastUpDelay,
+          upDelayDelta: upDelayDelta,
+          isUpDrop: isUpDrop,
+          explicitDownDelay: expDownDelay,
+          effectiveDownDelay: lastDownDelay,
+          downDelayDelta: downDelayDelta,
+          isDownDrop: isDownDrop,
+          explicitUpQueue: expUpQ,
+          effectiveUpQueue: lastUpQueue,
+          explicitDownQueue: expDownQ,
+          effectiveDownQueue: lastDownQueue,
+          comment: '[$dir]${comment.isNotEmpty ? " $comment" : ""}',
+          isEndRow: isEndRow,
+        ),
+      );
+      if (isU) prevUpT = t;
+      if (isD) prevDownT = t;
+    }
+
+    final durationMs = parsedRows.isNotEmpty ? parsedRows.last.timeMs : 0;
+    final byTime = <int, List<ParsedSlotRow>>{};
+    for (final r in parsedRows) {
+      byTime.putIfAbsent(r.timeMs, () => []).add(r);
+    }
+    final times = byTime.keys.toList()..sort();
+    var steadyUp = 0.0;
+    var steadyDown = 0.0;
+    var upCapIntegral = 0.0;
+    var downCapIntegral = 0.0;
+    for (var i = 0; i < times.length; i++) {
+      final t = times[i];
+      if (t >= durationMs) break;
+      final nextT = (i + 1 < times.length)
+          ? math.min(times[i + 1], durationMs)
+          : durationMs;
+      var exactUp = 0.0;
+      var exactDown = 0.0;
+      var hasU = false;
+      var hasD = false;
+      for (final r in byTime[t]!) {
+        if (!r.isUpDrop && r.explicitUpCap != null) {
+          exactUp += r.explicitUpCap!;
+          hasU = true;
+        }
+        if (!r.isDownDrop && r.explicitDownCap != null) {
+          exactDown += r.explicitDownCap!;
+          hasD = true;
+        }
+      }
+      if (hasU) steadyUp = exactUp;
+      if (hasD) steadyDown = exactDown;
+      final span = math.max(0, nextT - t);
+      upCapIntegral += steadyUp * span;
+      downCapIntegral += steadyDown * span;
+    }
+
+    final avgUp = durationMs > 0 ? (upCapIntegral / durationMs) : 0.0;
+    final avgDown = durationMs > 0 ? (downCapIntegral / durationMs) : 0.0;
+    final multiCount =
+        parsedRows.where((r) => r.isMultiBatch || r.hasDelayJump).length;
+    final outageCount =
+        parsedRows.where((r) => r.isOutage || r.hasQueueChange).length;
+
+    return ParsedLinesV2Summary(
+      rows: parsedRows,
+      durationMs: durationMs,
+      avgUpPktsPerMs: avgUp,
+      avgDownPktsPerMs: avgDown,
+      minUpDelayMs: minUpD.isFinite ? minUpD : 10.0,
+      maxUpDelayMs: maxUpD > 0 ? maxUpD : 10.0,
+      minDownDelayMs: minDownD.isFinite ? minDownD : 10.0,
+      maxDownDelayMs: maxDownD > 0 ? maxDownD : 10.0,
+      initialUpQueuePkts: initUpQ,
+      initialDownQueuePkts: initDownQ,
+      upDropPackets: upDropPkts,
+      downDropPackets: downDropPkts,
+      multiBatchRowCount: multiCount,
+      outageOrQueueRowCount: outageCount,
+    );
+  }
+
+  /// Parse 17-column Half-Duplex Wireless CSV (`*.hd.csv`) or legacy 14-column wireless CSV
+  /// with full empty-cell carry-forward into the unified visualizer model.
   static ParsedLinesV2Summary _parseWirelessFormat(
     List<String> header,
     List<String> rawLines,
   ) {
-    final tIdx = header.indexOf('time');
+    final tIdx = header.contains('time_ms')
+        ? header.indexOf('time_ms')
+        : header.indexOf('time');
     final techIdx = header.indexOf('tech');
     final apIdx = header.indexOf('ap_id');
     final freqIdx = header.indexOf('freq_mhz');
+    final bwIdx = header.indexOf('bw_mhz');
     final rssiIdx = header.indexOf('rssi_dbm');
     final sinrIdx = header.indexOf('sinr_db');
     final txIdx = header.indexOf('tx_phy_mbps');
     final rxIdx = header.indexOf('rx_phy_mbps');
     final busyIdx = header.indexOf('busy_load');
-    final qIdx = header.indexOf('ap_queue_pkts');
+    final usersIdx = header.indexOf('bg_users');
+    final modeIdx = header.indexOf('bg_mode');
+    final qdiscIdx = header.indexOf('ap_qdisc');
+    final tddIdx = header.indexOf('tdd_ul_ratio');
+    final apQIdx = header.indexOf('ap_queue_pkts');
+    final staQIdx = header.indexOf('sta_queue_pkts');
     final evIdx = header.indexOf('event');
     final cmtIdx = header.indexOf('comment');
 
@@ -468,7 +727,22 @@ class ParsedLinesV2Summary {
         (idx >= 0 && idx < f.length) ? f[idx].trim() : '';
 
     final parsedRows = <ParsedSlotRow>[];
-    var initQ = 600;
+    var curTech = 'WIFI6';
+    var curApId = 'AP0';
+    var curFreq = 5180;
+    var curBw = 80;
+    var curRssi = -60.0;
+    var curSinr = 25.0;
+    var curBusy = 0.05;
+    var curUsers = 0;
+    var curBgMode = 'ELASTIC';
+    var curQdisc = 'FIFO';
+    var curTdd = 0.0;
+    var curApQ = 520;
+    var curStaQ = 240;
+
+    var initApQ = 520;
+    var initStaQ = 240;
     var upSum = 0.0;
     var downSum = 0.0;
     var busySum = 0.0;
@@ -480,44 +754,110 @@ class ParsedLinesV2Summary {
     for (var i = 1; i < rawLines.length; i++) {
       final f = _splitCsvLine(rawLines[i]);
       final t = int.tryParse(cell(f, tIdx)) ?? 0;
-      final tech = cell(f, techIdx);
-      final apId = cell(f, apIdx);
-      final freq = cell(f, freqIdx);
-      final rssi = cell(f, rssiIdx);
-      final rssiVal = double.tryParse(rssi);
-      final sinrVal = double.tryParse(cell(f, sinrIdx)) ?? 25.0;
-      final freqInt = int.tryParse(freq) ?? 0;
-      final txMbps = double.tryParse(cell(f, txIdx)) ?? 0.0;
-      final rxMbps = double.tryParse(cell(f, rxIdx)) ?? 0.0;
-      final busy = double.tryParse(cell(f, busyIdx)) ?? 0.0;
-      final apQ = int.tryParse(cell(f, qIdx)) ?? 0;
       final ev = cell(f, evIdx);
       final rawCmt = cell(f, cmtIdx);
-      final isEnd = (ev == 'END');
+      final isEnd = ev.toUpperCase() == 'END';
 
-      if (i == 1 && apQ > 0) initQ = apQ;
-      final upPkts = txMbps / 12.0;
-      final downPkts = rxMbps / 12.0;
+      if (!isEnd) {
+        final sTech = cell(f, techIdx);
+        if (sTech.isNotEmpty) curTech = sTech.toUpperCase();
+        final sAp = cell(f, apIdx);
+        if (sAp.isNotEmpty) curApId = sAp;
+        final sFreq = cell(f, freqIdx);
+        if (sFreq.isNotEmpty) curFreq = int.tryParse(sFreq) ?? curFreq;
+        final sBw = cell(f, bwIdx);
+        if (sBw.isNotEmpty) {
+          curBw = int.tryParse(sBw) ?? curBw;
+        } else if (bwIdx < 0) {
+          curBw = curFreq >= 4900 ? 80 : 20;
+        }
+        final sRssi = cell(f, rssiIdx);
+        if (sRssi.isNotEmpty) curRssi = double.tryParse(sRssi) ?? curRssi;
+        final sSinr = cell(f, sinrIdx);
+        if (sSinr.isNotEmpty) curSinr = double.tryParse(sSinr) ?? curSinr;
+        final sBusy = cell(f, busyIdx);
+        if (sBusy.isNotEmpty) curBusy = double.tryParse(sBusy) ?? curBusy;
+        final sUsers = cell(f, usersIdx);
+        if (sUsers.isNotEmpty) curUsers = int.tryParse(sUsers) ?? curUsers;
+        final sMode = cell(f, modeIdx);
+        if (sMode.isNotEmpty) curBgMode = sMode.toUpperCase();
+        final sQdisc = cell(f, qdiscIdx);
+        if (sQdisc.isNotEmpty) curQdisc = sQdisc.toUpperCase();
+        final sTdd = cell(f, tddIdx);
+        if (sTdd.isNotEmpty) {
+          curTdd = double.tryParse(sTdd) ?? curTdd;
+        } else if (curTech.startsWith('WIFI')) {
+          curTdd = 0.0;
+        }
+      }
+
+      final expApQ = cell(f, apQIdx).isNotEmpty ? int.tryParse(cell(f, apQIdx)) : null;
+      final expStaQ = cell(f, staQIdx).isNotEmpty ? int.tryParse(cell(f, staQIdx)) : null;
+      if (!isEnd) {
+        if (expApQ != null && expApQ > 0) curApQ = expApQ;
+        if (expStaQ != null && expStaQ > 0) {
+          curStaQ = expStaQ;
+        } else if (staQIdx < 0 && expApQ != null && expApQ > 0) {
+          curStaQ = math.max(64, expApQ ~/ 2);
+        }
+      }
+      if (i == 1) {
+        initApQ = curApQ;
+        initStaQ = curStaQ;
+      }
+
+      // Estimate or parse PHY capacity (Mbps)
+      double rxMbps = double.tryParse(cell(f, rxIdx)) ?? 0.0;
+      double txMbps = double.tryParse(cell(f, txIdx)) ?? 0.0;
+      if (rxMbps <= 0 && !isEnd) {
+        final dlRefM = RegExp(r'dl_ref=(\d+(?:\.\d+)?)').firstMatch(rawCmt);
+        final ulRefM = RegExp(r'ul_ref=(\d+(?:\.\d+)?)').firstMatch(rawCmt);
+        if (dlRefM != null) {
+          rxMbps = double.tryParse(dlRefM.group(1)!) ?? 0.0;
+        }
+        if (ulRefM != null) {
+          txMbps = double.tryParse(ulRefM.group(1)!) ?? 0.0;
+        }
+        if (rxMbps <= 0) {
+          if (curTech.startsWith('WIFI')) {
+            final stdF = curTech == 'WIFI4'
+                ? 0.55
+                : (curTech == 'WIFI5' ? 0.80 : (curTech == 'WIFI7' ? 1.15 : 1.0));
+            final bwF = (curBw / 80.0).clamp(0.20, 2.0);
+            final effSnr = math.min(curSinr, curRssi + 95.0);
+            final snrN = ((effSnr - 2.0) / 33.0).clamp(0.05, 1.08);
+            rxMbps = 410.0 * stdF * bwF * math.pow(snrN, 1.15);
+            txMbps = txMbps > 0 ? txMbps : rxMbps * 0.80;
+          } else {
+            final linSinr = math.pow(10.0, curSinr.clamp(-5.0, 35.0) / 10.0);
+            final se = (0.95 * (math.log(1.0 + linSinr) / math.ln2)).clamp(0.35, 7.2);
+            final solo = math.max(8.0, curBw * 0.85 * se);
+            final ulFrac = curTdd > 0 ? curTdd : 0.25;
+            rxMbps = solo * (curTdd > 0 ? (1.0 - ulFrac - 0.05).clamp(0.1, 0.9) : 1.0);
+            txMbps = txMbps > 0 ? txMbps : solo * ulFrac;
+          }
+        }
+        if (txMbps <= 0) txMbps = rxMbps * 0.75;
+      }
+
+      final upPkts = isEnd ? 0.0 : txMbps / 12.0;
+      final downPkts = isEnd ? 0.0 : rxMbps / 12.0;
       if (!isEnd) {
         upSum += upPkts;
         downSum += downPkts;
-        busySum += busy;
-        if (rssiVal != null) {
-          minRssi = math.min(minRssi, rssiVal);
-          maxRssi = math.max(maxRssi, rssiVal);
-        }
-        if (ev.isNotEmpty) {
-          hoCount++;
-        }
+        busySum += curBusy;
+        minRssi = math.min(minRssi, curRssi);
+        maxRssi = math.max(maxRssi, curRssi);
+        if (ev.isNotEmpty) hoCount++;
         activeCount++;
       }
 
       final synthComment =
-          'RADIO tech=$tech id=$apId freq=$freq rssi=$rssi busy=${busy.toStringAsFixed(2)}'
+          'RADIO tech=$curTech id=$curApId freq=$curFreq bw=${curBw}M rssi=${curRssi.toStringAsFixed(0)} busy=${curBusy.toStringAsFixed(2)} bg=$curUsers($curBgMode/$curQdisc)'
           '${ev.isNotEmpty && !isEnd ? " event=$ev" : ""}'
           '${rawCmt.isNotEmpty ? " | $rawCmt" : ""}';
 
-      final estAirDelay = (2.0 + busy * 12.0);
+      final estAirDelay = (2.0 + curBusy * 12.0);
       final isHardFlush = ev.contains('HARD_');
 
       parsedRows.add(
@@ -538,18 +878,23 @@ class ParsedLinesV2Summary {
           effectiveDownDelay: estAirDelay,
           downDelayDelta: 0.0,
           isDownDrop: isHardFlush,
-          explicitUpQueue: apQ > 0 ? (apQ ~/ 2) : 0,
-          effectiveUpQueue: apQ > 0 ? (apQ ~/ 2) : 0,
-          explicitDownQueue: apQ,
-          effectiveDownQueue: apQ,
+          explicitUpQueue: expStaQ,
+          effectiveUpQueue: curStaQ,
+          explicitDownQueue: expApQ,
+          effectiveDownQueue: curApQ,
           comment: synthComment,
           isEndRow: isEnd,
-          wirelessTech: tech,
-          wirelessApId: apId,
-          wirelessFreqMhz: freqInt,
-          wirelessRssiDbm: rssiVal ?? -65.0,
-          wirelessSinrDb: sinrVal,
-          wirelessBusyLoad: busy,
+          wirelessTech: curTech,
+          wirelessApId: curApId,
+          wirelessFreqMhz: curFreq,
+          wirelessBwMhz: curBw,
+          wirelessRssiDbm: curRssi,
+          wirelessSinrDb: curSinr,
+          wirelessBusyLoad: curBusy,
+          wirelessBgUsers: curUsers,
+          wirelessBgMode: curBgMode,
+          wirelessApQdisc: curQdisc,
+          wirelessTddUlRatio: curTdd,
           wirelessEvent: ev,
           wirelessRawComment: rawCmt,
         ),
@@ -568,8 +913,8 @@ class ParsedLinesV2Summary {
       maxUpDelayMs: 12.0,
       minDownDelayMs: 2.0,
       maxDownDelayMs: 12.0,
-      initialUpQueuePkts: initQ ~/ 2,
-      initialDownQueuePkts: initQ,
+      initialUpQueuePkts: initStaQ,
+      initialDownQueuePkts: initApQ,
       upDropPackets: 0,
       downDropPackets: 0,
       multiBatchRowCount: 0,
@@ -817,10 +1162,11 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
               icon: Icons.groups_rounded,
             ),
             _scoreTile(
-              title: t('AP / 基站独立队列 (ap_queue)', 'AP / Cell Queue Capacity'),
-              primary: '${s.initialDownQueuePkts} ${t("包", "pkts")}',
+              title: t('AP / 终端双端队列 (ap / sta)', 'Dual Queues (AP / STA)'),
+              primary:
+                  '↓${s.initialDownQueuePkts} / ↑${s.initialUpQueuePkts} ${t("包", "pkts")}',
               secondary:
-                  '≈ ${_fmtQueueBytes(s.initialDownQueuePkts)} • ${t("切换时自动换队列", "resizes on roam")}',
+                  '≈ ${_fmtQueueBytes(s.initialDownQueuePkts)} / ${_fmtQueueBytes(s.initialUpQueuePkts)} • ${t("模式B实测/切换缩容", "TDD measured")}',
               color: const Color(0xFF8B5CF6),
               icon: Icons.storage_rounded,
             ),
@@ -1351,7 +1697,7 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
                         ),
                       ),
                       Text(
-                        'SINR ${r.wirelessSinrDb.toStringAsFixed(0)} dB • ${r.wirelessTech} ${r.wirelessFreqMhz > 0 ? "${r.wirelessFreqMhz}MHz" : ""}',
+                        'SINR ${r.wirelessSinrDb.toStringAsFixed(0)} dB • ${r.wirelessTech} ${r.wirelessFreqMhz > 0 ? "${r.wirelessFreqMhz}M" : ""}${r.wirelessBwMhz > 0 ? "/${r.wirelessBwMhz}MHz" : ""}',
                         style: TextStyle(
                           fontSize: 11,
                           color: scheme.onSurface.withValues(alpha: 0.6),
@@ -1376,9 +1722,9 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          'busy $busyPct%',
+                          'busy $busyPct%${r.wirelessBgUsers > 0 ? " • ${r.wirelessBgUsers}人 ${r.wirelessBgMode}" : ""}',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w800,
                             color: busyColor,
                           ),
@@ -1386,7 +1732,7 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '↑$txMbps / ↓$rxMbps Mbps',
+                        '↑$txMbps / ↓$rxMbps Mbps${r.wirelessApQdisc.isNotEmpty ? " • ${r.wirelessApQdisc}" : ""}${r.wirelessTddUlRatio > 0 ? " • UL ${(r.wirelessTddUlRatio * 100).round()}%" : ""}',
                         style: TextStyle(
                           fontSize: 11,
                           color: scheme.onSurface.withValues(alpha: 0.65),
@@ -1404,14 +1750,14 @@ class _LinesV2VisualInspectorState extends State<LinesV2VisualInspector> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${r.effectiveDownQueue} ${t("包", "pkts")}',
+                        '↓${r.effectiveDownQueue} / ↑${r.effectiveUpQueue} ${t("包", "pkts")}',
                         style: const TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 12,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       Text(
-                        '≈ ${_fmtQueueBytes(r.effectiveDownQueue)}',
+                        'AP ${_fmtQueueBytes(r.effectiveDownQueue)}',
                         style: TextStyle(
                           fontSize: 11,
                           color: scheme.onSurface.withValues(alpha: 0.55),

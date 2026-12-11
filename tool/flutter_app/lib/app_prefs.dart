@@ -20,9 +20,17 @@ class AppPreferencesData {
   final String maxRateMbps;
   final String bindIp;
   final String presetTag;
-  /// 'wireless' (datasets/wireless/: Zero-interference RSSI/RSRP/RSRQ/SINR/AP mobility trace) |
-  /// 'wired' (datasets/wired/: Full-duplex simultaneous slot-level wired trace)
+
+  /// 'wireless' (datasets/wireless/.../*.hd.csv) |
+  /// 'wired' (datasets/wired/.../*.fd.csv)
   final String captureMode;
+
+  /// Stage 0 SNTP calibration & wireless capture options (plan.md)
+  final String ntpServer;
+  final bool clockSyncQuickMode;
+  final bool autoTriggerTdd;
+  final bool enableGwProbe;
+  final bool enableRootIw;
 
   const AppPreferencesData({
     this.themeMode = 'system',
@@ -36,6 +44,11 @@ class AppPreferencesData {
     this.bindIp = '',
     this.presetTag = 'WiFi_room_walk',
     this.captureMode = 'wireless',
+    this.ntpServer = 'ntp.aliyun.com:123',
+    this.clockSyncQuickMode = false,
+    this.autoTriggerTdd = true,
+    this.enableGwProbe = true,
+    this.enableRootIw = false,
   });
 
   AppPreferencesData copyWith({
@@ -50,6 +63,11 @@ class AppPreferencesData {
     String? bindIp,
     String? presetTag,
     String? captureMode,
+    String? ntpServer,
+    bool? clockSyncQuickMode,
+    bool? autoTriggerTdd,
+    bool? enableGwProbe,
+    bool? enableRootIw,
   }) {
     return AppPreferencesData(
       themeMode: themeMode ?? this.themeMode,
@@ -63,6 +81,11 @@ class AppPreferencesData {
       bindIp: bindIp ?? this.bindIp,
       presetTag: presetTag ?? this.presetTag,
       captureMode: captureMode ?? this.captureMode,
+      ntpServer: ntpServer ?? this.ntpServer,
+      clockSyncQuickMode: clockSyncQuickMode ?? this.clockSyncQuickMode,
+      autoTriggerTdd: autoTriggerTdd ?? this.autoTriggerTdd,
+      enableGwProbe: enableGwProbe ?? this.enableGwProbe,
+      enableRootIw: enableRootIw ?? this.enableRootIw,
     );
   }
 
@@ -78,6 +101,11 @@ class AppPreferencesData {
         'bind_ip': bindIp,
         'preset_tag': presetTag,
         'capture_mode': captureMode,
+        'ntp_server': ntpServer,
+        'clock_sync_quick_mode': clockSyncQuickMode,
+        'auto_trigger_tdd': autoTriggerTdd,
+        'enable_gw_probe': enableGwProbe,
+        'enable_root_iw': enableRootIw,
       };
 
   factory AppPreferencesData.fromJson(Map<String, dynamic> m) {
@@ -94,6 +122,11 @@ class AppPreferencesData {
       bindIp: (m['bind_ip'] as String?) ?? '',
       presetTag: (m['preset_tag'] as String?) ?? 'WiFi_room_walk',
       captureMode: rawMode == 'wired' ? 'wired' : 'wireless',
+      ntpServer: (m['ntp_server'] as String?) ?? 'ntp.aliyun.com:123',
+      clockSyncQuickMode: m['clock_sync_quick_mode'] == true,
+      autoTriggerTdd: m['auto_trigger_tdd'] != false,
+      enableGwProbe: m['enable_gw_probe'] != false,
+      enableRootIw: m['enable_root_iw'] == true,
     );
   }
 }
@@ -112,7 +145,6 @@ class AppPreferencesStore {
       final home = env['HOME'] ?? '.';
       return File('$home/.config/copa_trace_collector/settings_v2.json');
     } else {
-      // Android app-private writable data directory or system temp dir fallback
       for (final dirPath in [
         '/data/user/0/com.copadelta.trace.trace_collector_app/files',
         '/data/data/com.copadelta.trace.trace_collector_app/files',

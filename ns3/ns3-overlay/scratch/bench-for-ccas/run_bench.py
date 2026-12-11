@@ -42,7 +42,7 @@ from typing import Any
 # 1. Congestion Control Algorithms to compare
 #    Supported by bench-for-ccas: cubic, bbr, bbr2, bbr3, vegas, newreno,
 #    copa, copa-nc, copa-auto-v3 (and v3a/v3b, -nc), copa-auto-v2, copa-auto, mortise_copa
-CCAS: list[str] = ["cubic", "bbr", "copa", "copa-nc", "copa-auto-v3", "copa-auto-v3-nc","copa-auto-v4", "copa-auto-v4-nc"]
+CCAS: list[str] = ["cubic", "bbr", "copa", "copa-nc", "copa-auto-v3", "copa-auto-v3-nc", "copa-auto-v4", "copa-auto-v4-nc", "copa-auto-v5", "copa-auto-v5-nc"]
 
 # 2. Workloads to run on each dataset
 #    Supported:

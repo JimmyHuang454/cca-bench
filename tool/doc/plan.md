@@ -42,13 +42,13 @@
 
 ### 现有工具的五大短板
 
-| 短板 | 真实网络现象 | 现有工具为何失效 |
-| :--- | :--- | :--- |
-| **上下行高度不对称** | 家庭宽带常见下行 100 Mbps / 上行不足 50 Mbps，且各自排队、各自抖动 | 仅录单向或用 `RTT/2` 均值估算，会掩盖反向拥塞与 ACK 压缩效应 |
-| **单包级波动与物理丢包混叠** | 同毫秒内部分包因 L2 重传慢几毫秒，甚至误码随机丢失 | 按毫秒统一时延无法区分单包差异，也无法区分「信道随机丢包」与「队尾溢出」 |
-| **动态队列与切换清队缺失** | 路由保护倒换仅「暂存不丢（Hold）」，网线闪断则「瞬间清队（Flush）」，边缘限速更是「无缓冲硬丢（Policer）」 | 固定单调 FIFO 队列无法表达队列动态缩容、Policer 无缓冲截断与 Hold/Flush 差异 |
+| 短板                                 | 真实网络现象                                                                                                                            | 现有工具为何失效                                                                   |
+| :----------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| **上下行高度不对称**                 | 家庭宽带常见下行 100 Mbps / 上行不足 50 Mbps，且各自排队、各自抖动                                                                      | 仅录单向或用 `RTT/2` 均值估算，会掩盖反向拥塞与 ACK 压缩效应                       |
+| **单包级波动与物理丢包混叠**         | 同毫秒内部分包因 L2 重传慢几毫秒，甚至误码随机丢失                                                                                      | 按毫秒统一时延无法区分单包差异，也无法区分「信道随机丢包」与「队尾溢出」           |
+| **动态队列与切换清队缺失**           | 路由保护倒换仅「暂存不丢（Hold）」，网线闪断则「瞬间清队（Flush）」，边缘限速更是「无缓冲硬丢（Policer）」                              | 固定单调 FIFO 队列无法表达队列动态缩容、Policer 无缓冲截断与 Hold/Flush 差异       |
 | **半双工空口耦合与多人共享竞争缺失** | Wi-Fi（CSMA/CA）同一时刻只能收或发、5G TDD 按时隙切换；多人共享同一 AP/基站时，新增并发流会通过弹性拥塞控制或比例公平（PF）调度重分空口 | 写死固定全双工管道会丢失上下行互抢空口、ACK 成簇压缩以及背景用户的「弹性让渡」博弈 |
-| **稳态数据冗余高** | 稳态专线长达数十秒参数不变 | 逐毫秒/逐槽平铺会产生上万行重复数据，不直观也难构造基准用例 |
+| **稳态数据冗余高**                   | 稳态专线长达数十秒参数不变                                                                                                              | 逐毫秒/逐槽平铺会产生上万行重复数据，不直观也难构造基准用例                        |
 
 ---
 
@@ -111,10 +111,10 @@
 
 为兼顾 `.csv` 的生态通用性与双模态仿真引擎的零配置自动装配，系统采用**复合后缀**区分全双工与半双工两类物理轨迹：
 
-| 轨迹类型 | 文件后缀 | 适用链路 | 核心表达方式 | `bench-for-ccas` 自动装配引擎 |
-| :--- | :--- | :--- | :--- | :--- |
-| **全双工轨迹** | **`*.fd.csv`**<br>（向后兼容 `*.csv`） | 有线宽带、光纤、专线、核心网路由跳、卫星独立上下行跳 | **6 列 `Lines`**：`time_ms, dir, speed, delay_ms, queue_capability, comment`，上下行彻底独立演进 | `PointToPoint (10G/0ms)` + 双向独立 `LinesLinkGate` |
-| **半双工无线轨迹** | **`*.hd.csv`** | Wi-Fi（CSMA/CA）、4G/5G TDD/FDD 蜂窝等共享空口接入跳 | **无线物理与多用户竞争轨迹**：记录频段/频宽、RSSI/SINR、空口占空比、背景竞争人数与队列策略、TDD 配比与双端真实队列 | `WIFI*` 装配 **ns-3 原生 802.11 半双工 MAC/PHY**；`LTE/NR` 装配 **PF+TDD 共享空口门控 `CellularAirGate`** |
+| 轨迹类型           | 文件后缀                               | 适用链路                                             | 核心表达方式                                                                                                       | `bench-for-ccas` 自动装配引擎                                                                                                                 |
+| :----------------- | :------------------------------------- | :--------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- |
+| **全双工轨迹**     | **`*.fd.csv`**<br>（向后兼容 `*.csv`） | 有线宽带、光纤、专线、核心网路由跳、卫星独立上下行跳 | **6 列 `Lines`**：`time_ms, dir, speed, delay_ms, queue_capability, comment`，上下行彻底独立演进                   | `PointToPoint (10G/0ms)` + 双向独立 `LinesLinkGate`                                                                                           |
+| **半双工无线轨迹** | **`*.hd.csv`**                         | Wi-Fi（CSMA/CA）、4G/5G TDD/FDD 蜂窝等共享空口接入跳 | **无线物理与多用户竞争轨迹**：记录频段/频宽、RSSI/SINR、空口占空比、背景竞争人数与队列策略、TDD 配比与双端真实队列 | 默认 `fast` 档装配共享空口时间池 **`HalfDuplexAirMedium` / `CellularAirGate`**；Wi-Fi 可切 `phy` 档启用 **ns-3 原生 802.11ax 半双工 MAC/PHY** |
 
 - **自由组合与向后兼容**：在 `bench-for-ccas` 中传入 `--hopTraces=room_walk.hd.csv,home_100m_fiber.fd.csv`，即可自动把「半双工无线接入跳」与「全双工有线回程跳」级联成完整两跳/多跳实验拓扑；既有不带 `.hd.` 标识的 `*.csv` 文件默认按全双工 `*.fd.csv` 解析，保持零破坏兼容。
 
@@ -412,25 +412,59 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
   - **Android**：通过 `WifiManager` 读取 `SSID / BSSID / freq_mhz / bw_mhz (20/40/80/160 MHz) / Wi-Fi 标准 (4/5/6/7) / RSSI / Tx&Rx LinkSpeed`，直接解析 Beacon 帧中的 **IEEE 802.11e QBSS Load IE（Element ID=11）** 获取 AP 芯片硬件统计的信道忙占率与在线终端数，并扫描同信道 OBSS 邻区电平；通过 `TelephonyManager` 读取 4G/5G 的 `PCI / ARFCN / 频宽 / RSRP / RSRQ / SINR / CQI`。
   - **Linux**：通过 `nl80211`（等价 `iw dev link / survey dump / station dump`）读取网卡芯片硬件级 CCA 信道忙时占空比（`busy_time / active_time`）与真实 L2 重传率（`tx retries / tx packets`）。
   - **macOS / Windows**：分别调用 `CoreWLAN`（原生返回 `RSSI` 与 `Noise Floor`，直接相减得实测 `SNR`）与 `Wlanapi` 获取当前连接制式、频宽、信号与协商速率。
-- **本地第一跳默认网关探针（彻底剥离 WAN 抖动）**：在 Wi-Fi 场景下，App 自动识别当前默认网关 IP（即 AP 路由器的 LAN 口），以 **20–50 ms 间隔发送 64 B 轻量探针**（UDP 端口探测 / ICMP，空口占空比 $< 0.05\%$）。由于仅跨越 **STA $\leftrightarrow$ AP 这一跳纯无线空口**，测得的 RTT 尖峰与分位数分布 **100% 源于无线退避与信号衰减**，彻底隔离运营商 WAN 抖动；蜂窝场景无本地网关时，退化为对公网 `trace-server` 发 20 ms 轻量心跳并联合 `RSRQ` 剥离干扰。
-- **四级可信度 `busy_load` 融合（并扣除本机占空比）**：按硬件可信度从高到低择优融合，并减去本机正在发送的探针占空比，确保记录的是纯外部背景空口占用率 $\rho_{\mathrm{bg}} \in [0, 0.95]$：
-  1. **L1**：Linux `nl80211` 硬件 `CCA busy_time / active_time` 扣除本机 `tx_time + rx_time`；
-  2. **L2**：Android 解析的 802.11e `QBSS Channel Utilization`（与第一跳网关探针抖动校验同频邻区外溢干扰）；
-  3. **L3**：跨平台第一跳网关探针退避抖动分位数（$P_{90} - P_{10}$）+ 同信道 OBSS 邻区功率叠加；
-  4. **L4**：蜂窝网基于 `RSRQ` 与 `RSRP/RSSI` 物理关系反推的基站 PRB 负载率 + 心跳微抖动。
+- **本地第一跳默认网关探针（彻底剥离 WAN 抖动）**：在 Wi-Fi 场景下，App 自动发现当前默认网关 IP（即 AP 路由器的 LAN 口），移动端免 Root 实现以 **45 ms 间隔向网关 `53 / 80 / 443` 端口发送一次轻量 TCP SYN**（无论路由器回 `SYN-ACK` 还是立即拒连回 `RST`，均构成一次纯 `STA ↔ AP` 单跳无线往返，空口占空比 $< 0.05\%$；桌面端亦可采用 64 B UDP/ICMP 探针），滑窗保留最近 40 个样本计算中位数 $P_{50}^{\mathrm{gw}}$ 与分位数 $P_{10}^{\mathrm{gw}},\, P_{90}^{\mathrm{gw}}$。由于完全不经过运营商 WAN，测得的 RTT 抬升与尾部尖峰 **100% 源于无线退避、同频竞争与信号衰减**；蜂窝场景无本地网关时，退化为对公网 `trace-server` 发送轻量心跳并联合 `RSRQ` 剥离干扰。
 
-#### 模式 B：时分交替半双工主动探测（TDD-Probing）
+#### 四级可信度 `busy_load` 数学融合模型与算例
+
+为在不同操作系统与权限（Root / 免 Root、Wi-Fi / 蜂窝）下输出口径统一的纯外部背景空口占用率 $\rho_{\mathrm{bg}} \in [0.02,\, 0.95]$，服务端合成引擎与 App 实时界面采用一致的**四级可信度降级融合模型**（Wi-Fi 按 `L1 > L2 > L3 > 兜底` 择优，4G/5G 蜂窝固定走 `L4`），并在轨迹 `comment` 中通过 `src=...` 显式标注数据来源：
+
+![四级可信度 busy_load 采集、数学融合与落盘流水线](figures/fig_hd_busyload_fusion.svg)
+
+记截断函数 $\mathrm{clip}(x, a, b) = \min(\max(x, a), b)$，首先由当前观测窗提取三个公共辅助量：
+
+- **心跳单向抖动负载**：$\rho_{\mathrm{jit}} = \mathrm{clip}(\Delta d_{\mathrm{hb}} / 25.0,\; 0,\; 0.85)$，其中 $\Delta d_{\mathrm{hb}}$ 为 `100 ms` 窗口内上下行单向时延极差均值 $\frac{1}{2}\bigl((d_{\mathrm{up}}^{\max} - d_{\mathrm{up}}^{\min}) + (d_{\mathrm{dn}}^{\max} - d_{\mathrm{dn}}^{\min})\bigr)$（App 实时界面则以 $\max(0,\; \mathrm{RTT} - \mathrm{RTT}_{\mathrm{base}})$ 近似）；
+- **第一跳网关退避跨度**：$S_{\mathrm{gw}} = \max(0,\; P_{90}^{\mathrm{gw}} - P_{10}^{\mathrm{gw}})$（单位 `ms`），直接刻画 CSMA/CA 退避与慢节点造成的瞬时尾抖；
+- **同信道 OBSS 邻区保底负载**：$\rho_{\mathrm{obss}} = \min\!\bigl(0.025 \cdot \min(N_{\mathrm{obss}}, 12),\; 0.30\bigr)$，其中 $N_{\mathrm{obss}}$ 为频段重叠且电平在 `[-96, -20] dBm` 内的邻区 AP 数量（每个同频邻区提供 `2.5%` 保底空口占用，封顶 `30%`）。
+
+据此，四级融合公式严格定义如下：
+
+1. **L1（`src=CCA`，Linux / Root 安卓硬件 CCA 差分，显式扣除本机占空）**：
+   周期调用 `iw dev wlan0 survey dump` 对 `[in use]` 信道计数做前后差分，得到总活跃时长 $\Delta t_{\mathrm{active}}$、总忙时长 $\Delta t_{\mathrm{busy}}$ 及本机收发总时长 $\Delta t_{\mathrm{self}} = \Delta t_{\mathrm{tx}} + \Delta t_{\mathrm{rx}}$，剥离本机探针占用后得外部背景占空率：
+   $$\Delta_{\mathrm{ext}} = \begin{cases} \Delta t_{\mathrm{busy}} - \Delta t_{\mathrm{self}}, & \Delta t_{\mathrm{busy}} > \Delta t_{\mathrm{self}} \\ \Delta t_{\mathrm{busy}} / 2, & \text{否则} \end{cases}, \qquad \rho_{\mathrm{L1}} = \mathrm{clip}\!\left(\frac{\Delta_{\mathrm{ext}}}{\Delta t_{\mathrm{active}}},\; 0.02,\; 0.95\right)$$
+2. **L2（`src=QBSS`，Android 11+ 免 Root 解析 802.11e QBSS + 网关抖动交叉校验）**：
+   解析 Beacon 中 `Element ID = 11` 第 3 字节原始忙占值 $u_{\mathrm{raw}} \in [0, 255]$ 得 $\rho_{\mathrm{qbss}} = \mathrm{clip}(\mathrm{round}(100\,u_{\mathrm{raw}}/255)/100,\; 0,\; 0.92)$，并引入网关退避跨度辅助项 $\rho_{\mathrm{aux}} = \mathrm{clip}(S_{\mathrm{gw}}/18.0,\; 0,\; 0.85)$（无网关探针时回退为 $\rho_{\mathrm{jit}}$），以 `65% / 35%` 融合防止仅看单 AP 漏掉隐藏节点或邻区外溢干扰，再与同频邻区保底取大：
+   $$\rho_{\mathrm{L2}} = \mathrm{clip}\!\Bigl(\max\bigl(0.65\,\rho_{\mathrm{qbss}} + 0.35\,\rho_{\mathrm{aux}},\; \rho_{\mathrm{obss}}\bigr),\; 0.02,\; 0.92\Bigr)$$
+3. **L3（`src=GW_PROBE` / 兜底 `src=PROBE`，无硬件 CCA 与 QBSS 时的纯无线探针反演）**：
+   同时考量第一跳网关 RTT 中位数抬升（以 `2.0 ms` 为无拥塞基线、`20.0 ms` 为满载跨度）与尾延跨度 $S_{\mathrm{gw}}$，并与 OBSS 邻区保底取大：
+   $$\rho_{\mathrm{gw}} = \max\!\left(\mathrm{clip}\!\left(\frac{P_{50}^{\mathrm{gw}} - 2.0}{20.0},\; 0,\; 0.85\right),\; \mathrm{clip}\!\left(\frac{S_{\mathrm{gw}}}{18.0},\; 0,\; 0.85\right)\right), \qquad \rho_{\mathrm{L3}} = \mathrm{clip}\!\bigl(\max(\rho_{\mathrm{gw}},\; \rho_{\mathrm{obss}}),\; 0.02,\; 0.90\bigr)$$
+   若桌面端或受限环境未启用网关探针，则以 $\rho_{\mathrm{jit}}$ 替代 $\rho_{\mathrm{gw}}$ 并标记为 `src=PROBE`。
+4. **L4（`src=RSRQ`，4G / 5G 蜂窝基站 PRB 负载与心跳抖动融合）**：
+   利用蜂窝空载参考点 $\mathrm{RSRQ} \approx -4\,\mathrm{dB}$ 至重度满载 $-20\,\mathrm{dB}$ 的线性映射反推小区 PRB 负载率，再与心跳抖动负载按 `50% / 50%` 等权融合：
+   $$\rho_{\mathrm{rsrq}} = \mathrm{clip}\!\left(\frac{\max(0,\; |\mathrm{RSRQ}| - 4)}{16.0},\; 0,\; 0.85\right), \qquad \rho_{\mathrm{L4}} = \mathrm{clip}\!\bigl(0.5\,\rho_{\mathrm{rsrq}} + 0.5\,\rho_{\mathrm{jit}},\; 0.02,\; 0.90\bigr)$$
+
+> **本机占空扣除与落盘去抖规则**：在 **L1** 中通过硬件收发计数器显式扣除本机 $\Delta t_{\mathrm{tx}} + \Delta t_{\mathrm{rx}}$；在 **L2 / L3** 的模式 A 常态采集中，轻量探针自身空口占空比 $< 0.05\%$，对总忙占率影响可忽略不计，无需二次扣减。写入 `*.hd.csv` 时采用变化驱动去抖：仅当 `busy_load` 相对上一有效行变化幅度 **$|\Delta \texttt{busy\_load}| \ge 0.08$**（或触发漫游、信号跳变等其他事件）时才输出新值，否则留空延续。
+
+##### 四级 `busy_load` 端到端数值算例
+
+| 典型现场与设备条件                                              | 原始观测输入                                                                                                                                                                            | 逐步代入公式计算                                                                                                                                                                                               | 写入 `*.hd.csv` 结果                 |
+| :-------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------- |
+| **实验室高精标定**<br>（Root 安卓 / Linux）                     | $\Delta t_{\mathrm{active}} = 1000\,\mathrm{ms}$，$\Delta t_{\mathrm{busy}} = 620\,\mathrm{ms}$，$\Delta t_{\mathrm{tx}} = 80\,\mathrm{ms}$，$\Delta t_{\mathrm{rx}} = 60\,\mathrm{ms}$ | 扣除本机 $\Delta t_{\mathrm{self}} = 140\,\mathrm{ms}$ $\to$ $\Delta_{\mathrm{ext}} = 480\,\mathrm{ms}$；<br>$\rho_{\mathrm{L1}} = 480 / 1000 = \mathbf{0.48}$                                                 | `busy_load = 0.48`<br>`src=CCA`      |
+| **公共咖啡馆 Wi-Fi 6**<br>（免 Root Android 11+，AP 广播 QBSS） | `QBSS` $u_{\mathrm{raw}} = 112$（`44%`），网关探针 $P_{10} = 2.1\,\mathrm{ms},\; P_{90} = 9.0\,\mathrm{ms}$，$N_{\mathrm{obss}} = 4$                                                    | $S_{\mathrm{gw}} = 6.9\,\mathrm{ms} \to \rho_{\mathrm{aux}} = 6.9 / 18 = 0.383$；$\rho_{\mathrm{obss}} = 0.10$；<br>$\rho_{\mathrm{L2}} = \max(0.65 \times 0.44 + 0.35 \times 0.383,\; 0.10) = \mathbf{0.420}$ | `busy_load = 0.42`<br>`src=QBSS`     |
+| **家用旧款路由器**<br>（免 Root，AP 未广播 QBSS）               | 无 CCA/QBSS；网关探针 $P_{50} = 11.0\,\mathrm{ms},\; P_{10} = 2.5\,\mathrm{ms},\; P_{90} = 14.2\,\mathrm{ms}$，$N_{\mathrm{obss}} = 6$                                                  | $(11.0 - 2.0)/20 = 0.450$，$S_{\mathrm{gw}}/18 = 11.7/18 = 0.650$，$\rho_{\mathrm{obss}} = 0.15$；<br>$\rho_{\mathrm{L3}} = \max(0.450,\; 0.650,\; 0.15) = \mathbf{0.650}$                                     | `busy_load = 0.65`<br>`src=GW_PROBE` |
+| **早高峰地铁 5G TDD**<br>（免 Root 蜂窝采集）                   | $\mathrm{RSRQ} = -14\,\mathrm{dB}$，100 ms 窗口心跳单向极差均值 $\Delta d_{\mathrm{hb}} = 6.0\,\mathrm{ms}$                                                                             | $\rho_{\mathrm{rsrq}} = (14 - 4)/16 = 0.625$，$\rho_{\mathrm{jit}} = 6.0 / 25 = 0.240$；<br>$\rho_{\mathrm{L4}} = 0.5 \times 0.625 + 0.5 \times 0.240 = \mathbf{0.4325}$                                       | `busy_load = 0.43`<br>`src=RSRQ`     |
+
+#### 模式 B：时分交替半双工��动探测（TDD-Probing）
 
 当需要**实测**空口净容量、AP 与终端各自的真实队列上限（取代经验公式猜测），或作为 ns-3 仿真闭环校准的 Ground Truth 时，运行 **2000 ms 时分四相脉冲波形**：
 
 ![半双工无线时分交替探测波形与并发退化校验](figures/fig_hd_tdd_probe.svg)
 
-| 探测相位 | 时间窗 | 发包与反馈策略 | 实测物理量与用途 |
-| :--- | :--- | :--- | :--- |
-| **相 1：下行独占饱和** | `0–700 ms` | 仅下行全速追速发送 $L_{\mathrm{wire}}$ 大包；终端仅每 50 ms 回 1 个 64 B 控制包（占空比 $<0.1\%$） | 无上行抢占干扰，直接套用五步解混叠流水线测出**真实下行空口净速率 $C_{\mathrm{DL}}$** 与 **AP/基站下行队列容量 $\widehat{Q}_{\mathrm{AP}}$** |
-| **相 2：自适应微排空** | `700–900 ms` | 双方切回轻载，排队触底持平 30 ms 即提前结束 | 彻底清空下行积压（防止残余包撞上下一相位），并锁定无排队 `RTT_min` 锚点 |
-| **相 3：上行独占饱和** | `900–1600 ms` | 角色反转，仅终端全速上发；服务端仅每 50 ms 回轻量反馈 | 真实测出**上行空口净速率 $C_{\mathrm{UL}}$**（暴露 Wi-Fi 天线不对称与 5G TDD 上行时隙少）及 **终端上行队列容量 $\widehat{Q}_{\mathrm{STA}}$** |
-| **相 4：微排空 + 并发校验窗** | `1600–2000 ms` | 先用 `1600–1850 ms` 排空上行队列；随后在 `1850–2000 ms` 执行 150 ms 双向并发脉冲 | 计算**半双工并发退化比** $\eta_{\mathrm{hd}} = \dfrac{R_{\mathrm{DL}}^{\mathrm{sim}}}{C_{\mathrm{DL}}} + \dfrac{R_{\mathrm{UL}}^{\mathrm{sim}}}{C_{\mathrm{UL}}}$：<br>• 全双工有线 $\approx 2.0$；<br>• 半双工 Wi-Fi $\in [0.75, 0.95]$（差额即 CSMA/CA 碰撞开销）；<br>• 5G TDD $\approx 1.0$（时隙正交无碰撞但共享总频谱） |
+| 探测相位                      | 时间窗         | 发包与反馈策略                                                                                     | 实测物理量与用途                                                                                                                                                                                                                                                                                                              |
+| :---------------------------- | :------------- | :------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **相 1：下行独占饱和**        | `0–700 ms`     | 仅下行全速追速发送 $L_{\mathrm{wire}}$ 大包；终端仅每 50 ms 回 1 个 64 B 控制包（占空比 $<0.1\%$） | 无上行抢占干扰，直接套用五步解混叠流水线测出**真实下行空口净速率 $C_{\mathrm{DL}}$** 与 **AP/基站下行队列容量 $\widehat{Q}_{\mathrm{AP}}$**                                                                                                                                                                                   |
+| **相 2：自适应微排空**        | `700–900 ms`   | 双方切回轻载，排队触底持平 30 ms 即提前结束                                                        | 彻底清空下行积压（防止残余包撞上下一相位），并锁定无排队 `RTT_min` 锚点                                                                                                                                                                                                                                                       |
+| **相 3：上行独占饱和**        | `900–1600 ms`  | 角色反转，仅终端全速上发；服务端仅每 50 ms 回轻量反馈                                              | 真实测出**上行空口净速率 $C_{\mathrm{UL}}$**（暴露 Wi-Fi 天线不对称与 5G TDD 上行时隙少）及 **终端上行队列容量 $\widehat{Q}_{\mathrm{STA}}$**                                                                                                                                                                                 |
+| **相 4：微排空 + 并发校验窗** | `1600–2000 ms` | 先用 `1600–1850 ms` 排空上行队列；随后在 `1850–2000 ms` 执行 150 ms 双向并发脉冲                   | 计算**半双工并发退化比** $\eta_{\mathrm{hd}} = \dfrac{R_{\mathrm{DL}}^{\mathrm{sim}}}{C_{\mathrm{DL}}} + \dfrac{R_{\mathrm{UL}}^{\mathrm{sim}}}{C_{\mathrm{UL}}}$：<br>• 全双工有线 $\approx 2.0$；<br>• 半双工 Wi-Fi $\in [0.75, 0.95]$（差额即 CSMA/CA 碰撞开销）；<br>• 5G TDD $\approx 1.0$（时隙正交无碰撞但共享总频谱） |
 
 - **轻突发 Packet Train 唤醒探针**：在静默排空窗后穿插 30–50 个背靠背小/中包（约间隔 200 ms 触发一次），专门捕捉 Wi-Fi 省电模式唤醒（PSM）与 4G/5G RRC/DRX 休眠激活引发的首包高延迟与调度速率爬坡，防止纯满载探测低估短流 `FCT Slowdown`。
 - **事件触发微标定 + 95% 零干扰骨架（替代持续周期打满）**：无线环境绝大多数时间处于稳态或缓变期，无需每 2 秒打满一次。系统仅在以下 3 类关键事件触发 1.5 s 短时分标定脉冲（TDD + Packet Train），其余 95% 时长保持零干扰模式 A：
@@ -442,22 +476,22 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
 
 #### 三类现场落地部署方案
 
-| 现场环境 | Hop 1（无线空口）采集方式 | Hop 2（有线回程）采集方式 | 最终输出与组合能力 |
-| :--- | :--- | :--- | :--- |
-| **可控 Wi-Fi**（家庭、实验室、办公网，可插路由器网口） | 局域网内用网线直连 AP 部署一台本地 `trace-server`，手机连 Wi-Fi 对本地 Server 执行「模式 B 标定 + 模式 A 移动」，**100% 不经过 WAN** | PC 或手机 Type-C 转 RJ45 网卡插同一路由器，对公网 `trace-server` 执行全双工脉冲探测 | 纯净 Hop 1 `*.hd.csv` + 纯净 Hop 2 `*.fd.csv`，支持 $M \times N$ 自由混搭 |
-| **不可控公共 Wi-Fi**（咖啡馆、机场、酒店，无网口） | 手机连 Wi-Fi 用「OS 遥测 + **默认网关轻量探针**」采集纯 Hop 1 状态；原地跑一次模式 B 测队列与退化基准 | 搭配既有典型宽带 `*.fd.csv`，或用「公网探针 − 网关探针」差分剥离回程基准时延 | 纯 Hop 1 移动与竞争状态真实可信，回程可灵活选配 |
-| **4G / 5G 蜂窝网络**（街头、地铁、高铁） | 手机直连公网 `trace-server` 全程跑**模式 A**（`PCI/RSRP/RSRQ/SINR/CQI`），定点或低速段穿插**模式 B** 实测 $C_{\mathrm{DL}}/C_{\mathrm{UL}}/Q_{\mathrm{RLC}}/\eta_{\mathrm{hd}}$ | 运营商核心网回程与基站无线调度天然绑定，按「蜂窝共享空口 + 核心网基准时延」一体化记录 | 完整表达移动衰减、基站多人调度与软/硬切换的 `*.hd.csv` |
+| 现场环境                                               | Hop 1（无线空口）采集方式                                                                                                                                                       | Hop 2（有线回程）采集方式                                                             | 最终输出与组合能力                                                        |
+| :----------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------ | :------------------------------------------------------------------------ |
+| **可控 Wi-Fi**（家庭、实验室、办公网，可插路由器网口） | 局域网内用网线直连 AP 部署一台本地 `trace-server`，手机连 Wi-Fi 对本地 Server 执行「模式 B 标定 + 模式 A 移动」，**100% 不经过 WAN**                                            | PC 或手机 Type-C 转 RJ45 网卡插同一路由器，对公网 `trace-server` 执行全双工脉冲探测   | 纯净 Hop 1 `*.hd.csv` + 纯净 Hop 2 `*.fd.csv`，支持 $M \times N$ 自由混搭 |
+| **不可控公共 Wi-Fi**（咖啡馆、机场、酒店，无网口）     | 手机连 Wi-Fi 用「OS 遥测 + **默认网关轻量探针**」采集纯 Hop 1 状态；原地跑一次模式 B 测队列与退化基准                                                                           | 搭配既有典型宽带 `*.fd.csv`，或用「公网探针 − 网关探针」差分剥离回程基准时延          | 纯 Hop 1 移动与竞争状态真实可信，回程可灵活选配                           |
+| **4G / 5G 蜂窝网络**（街头、地铁、高铁）               | 手机直连公网 `trace-server` 全程跑**模式 A**（`PCI/RSRP/RSRQ/SINR/CQI`），定点或低速段穿插**模式 B** 实测 $C_{\mathrm{DL}}/C_{\mathrm{UL}}/Q_{\mathrm{RLC}}/\eta_{\mathrm{hd}}$ | 运营商核心网回程与基站无线调度天然绑定，按「蜂窝共享空口 + 核心网基准时延」一体化记录 | 完整表达移动衰减、基站多人调度与软/硬切换的 `*.hd.csv`                    |
 
 #### 安卓终端分级采集能力：免 Root 通用档与 Root 高精标定档
 
 为兼顾零门槛外场众包采集与实验室硬件真值校验，客户端采用**免 Root 默认通用 + Root 可选高精增强**双档设计（家用 Wi-Fi 场景亦可在网线直连 AP 的本地 Linux 电脑插一张廉价 **USB Monitor Mode 副网卡**被动旁听 802.11 Radiotap 帧，手机无需 Root 即可获得微秒级真实空口占空比、活跃节点数与慢节点 MCS 分布）：
 
-| 采集能力维度 | 免 Root 安卓（通用外场档，覆盖约 80%–85% 场景） | 有 Root 安卓（高通芯片测试机，实验室 Ground Truth 档） |
-| :--- | :--- | :--- |
+| 采集能力维度                   | 免 Root 安卓（通用外场档，覆盖约 80%–85% 场景）                                                                                                                                                            | 有 Root 安卓（高通芯片测试机，实验室 Ground Truth 档）                                                                                                                                                                                                            |
+| :----------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Wi-Fi 物理参数与空口占空比** | `WifiManager` 读 `SSID / BSSID / freq / RSSI / LinkSpeed`；Android 11+ 从 `ScanResult` 读 **`bw_mhz`**、**802.11e `QBSS Load IE`** 与 OBSS 邻区（需在开发者选项关闭「WLAN 扫描限制」解除 2 分钟 4 次限频） | 直接调用 **`iw dev wlan0 survey dump`** 读取网卡芯片**硬件 CCA 忙时占空比**（不依赖路由器是否广播 QBSS），调用 **`iw station dump`** 读真实 **MCS/NSS 与 L2 硬件重传率 `tx retries / tx failed`**；外接 USB 网卡可开 **Monitor Mode** 抓全信道 802.11 Radiotap 帧 |
-| **4G/5G 蜂窝物理参数与信令** | `TelephonyManager` 每 200–500 ms 读取 `PCI / ARFCN / bw_mhz / RSRP / RSRQ / SINR / CQI` | 通过高通基带诊断口 **`/dev/diag`** 运行 **MobileInsight**，零外设直接提取 **1 ms TTI 级真实 PRB 分配、TBS、MCS、HARQ 重传、RLC 积压与精确 RRC/DRX 切换信令** |
-| **主动探测与内核时间戳** | 完整支持局域网/公网 TDD-Probing、Packet Train、第一跳网关 64 B UDP 轻量探针及 socket **`SO_TIMESTAMPNS`** 微秒收包时间戳 | 同左；额外支持 `ip rule` 多网卡精细绑定与临时关闭 Wi-Fi 省电（PSM）避免休眠毛刺 |
-| **真机多 CCA 保真度对账** | 无法替换系统内核 TCP，但在同一手机通过**用户态 QUIC 引擎**并行跑 CUBIC / BBR / Copa 获取真机对账基准 | 直接通过 `sysctl net.ipv4.tcp_congestion_control` 切换内核真实 **TCP CUBIC / BBR / Vegas**（或自研内核模块），与 ns-3 TCP 一对一严格对账 |
+| **4G/5G 蜂窝物理参数与信令**   | `TelephonyManager` 每 200–500 ms 读取 `PCI / ARFCN / bw_mhz / RSRP / RSRQ / SINR / CQI`                                                                                                                    | 通过高通基带诊断口 **`/dev/diag`** 运行 **MobileInsight**，零外设直接提取 **1 ms TTI 级真实 PRB 分配、TBS、MCS、HARQ 重传、RLC 积压与精确 RRC/DRX 切换信令**                                                                                                      |
+| **主动探测与内核时间戳**       | 完整支持局域网/公网 TDD-Probing、Packet Train、第一跳默认网关轻量探针（TCP SYN/RST 或 64 B UDP）及 socket **`SO_TIMESTAMPNS`** 微秒收包时间戳                                                              | 同左；额外支持 `ip rule` 多网卡精细绑定与临时关闭 Wi-Fi 省电（PSM）避免休眠毛刺                                                                                                                                                                                   |
+| **真机多 CCA 保真度对账**      | 无法替换系统内核 TCP，但在同一手机通过**用户态 QUIC 引擎**并行跑 CUBIC / BBR / Copa 获取真机对账基准                                                                                                       | 直接通过 `sysctl net.ipv4.tcp_congestion_control` 切换内核真实 **TCP CUBIC / BBR / Vegas**（或自研内核模块），与 ns-3 TCP 一对一严格对账                                                                                                                          |
 
 > **两跳时间与基准拆分原则**：在**家用 Wi-Fi + 公网宽带**场景中，局域网电脑插 AP 网口跑本地 `trace-server`，物理上即可 100% 单独拆出 Hop 1 与 Hop 2；在**4G/5G 蜂窝**场景中，终端无法直接给基站插网线，采用端到端空载 `RTT_min` 扣除已知空口传输底噪（5G SA 约 `4–6 ms`，4G LTE 约 `8–12 ms`）剥离出核心网回程基准时延，再与 `*.fd.csv` 核心网回程模型配对。
 
@@ -473,12 +507,12 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
 
 #### 多人连同一 Wi-Fi AP 的四维采集
 
-| 采集维度 | 获取方式与判别公式 | 输出字段与含义 |
-| :--- | :--- | :--- |
-| **活跃竞争人数与邻区规模** | 1. 解析 **802.11e QBSS Load IE** 第 1–2 字节直接读取 AP 真实关联的 `station_count`；<br>2. 统计同信道 OBSS 邻区 AP 数 `obss_count`（Linux 监控口可选抓 Beacon/Data MAC 统计 1 s 活跃终端数与低 MCS 慢节点占比） | `bg_users`（同 AP 等效活跃竞争终端数 $K$）与 `sinr_db`（同信道干扰修正） |
-| **背景流弹性与退化指纹** | 在模式 B 相 1 饱和打流期间，计算实测饱和份额 $\alpha_{\mathrm{grab}} = R_{\mathrm{DL}}^{\mathrm{sat}} / C_{\mathrm{phy,eff}}$ 对比空载占空比 $\rho_{\mathrm{idle}}$：<br>• 若 $\alpha_{\mathrm{grab}} \gg 1 - \rho_{\mathrm{idle}}$（成功挤出空间），判定为 **`ELASTIC`**，并反推等效弹性人数 $N_{\mathrm{elastic}} \approx \max\!\bigl(1,\, \mathrm{round}(1/\alpha_{\mathrm{grab}} - 1)\bigr)$；<br>• 若仅能拿到约 $1 - \rho_{\mathrm{idle}}$，判定为 **`INELASTIC`**（恒定占空墙）或 **`BURSTY`**（探针呈现高频突发尖峰、均值不高） | `bg_mode`（`ELASTIC` / `BURSTY` / `INELASTIC`） |
-| **慢节点空口拖累** | 若某竞争者处于弱信号低 MCS（如 6–24 Mbps），即使包量不大也会长时间霸占空口。通过第一跳网关小包探针出现 **3–8 ms 长脉冲尾延但丢包率不升** 识别空气时间异常 | 在备注标注 `slow_sta` 并反映在较高 `busy_load` 与 `P95/P99` 抖动 |
-| **AP 队列隔离策略（`FIFO` vs `FQ`）** | 对比「模式 A 轻载网关小探针 RTT」与「室友正下载但本机未饱和时」的基线偏移：<br>• 若轻载小包也被迫垫高 **30–100 ms**，说明与大流共用单队列（**`FIFO`**）；<br>• 若大流吞吐被拉低但小探针 RTT 仍贴近 **2–5 ms**，说明 AP 启用了流隔离整形（**`FQ`** / Cake） | `ap_qdisc`（`FIFO` / `FQ`），决定 ns-3 是否隔离小包与背景大流排队 |
+| 采集维度                              | 获取方式与判别公式                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 输出字段与含义                                                           |
+| :------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------- |
+| **活跃竞争人数与邻区规模**            | 1. 解析 **802.11e QBSS Load IE** 第 1–2 字节直接读取 AP 真实关联的 `station_count`；<br>2. 统计同信道 OBSS 邻区 AP 数 `obss_count`（Linux 监控口可选抓 Beacon/Data MAC 统计 1 s 活跃终端数与低 MCS 慢节点占比）                                                                                                                                                                                                                                                                                                                        | `bg_users`（同 AP 等效活跃竞争终端数 $K$）与 `sinr_db`（同信道干扰修正） |
+| **背景流弹性与退化指纹**              | 在模式 B 相 1 饱和打流期间，计算实测饱和份额 $\alpha_{\mathrm{grab}} = R_{\mathrm{DL}}^{\mathrm{sat}} / C_{\mathrm{phy,eff}}$ 对比空载占空比 $\rho_{\mathrm{idle}}$：<br>• 若 $\alpha_{\mathrm{grab}} \gg 1 - \rho_{\mathrm{idle}}$（成功挤出空间），判定为 **`ELASTIC`**，并反推等效弹性人数 $N_{\mathrm{elastic}} \approx \max\!\bigl(1,\, \mathrm{round}(1/\alpha_{\mathrm{grab}} - 1)\bigr)$；<br>• 若仅能拿到约 $1 - \rho_{\mathrm{idle}}$，判定为 **`INELASTIC`**（恒定占空墙）或 **`BURSTY`**（探针呈现高频突发尖峰、均值不高） | `bg_mode`（`ELASTIC` / `BURSTY` / `INELASTIC`）                          |
+| **慢节点空口拖累**                    | 若某竞争者处于弱信号低 MCS（如 6–24 Mbps），即使包量不大也会长时间霸占空口。通过第一跳网关小包探针出现 **3–8 ms 长脉冲尾延但丢包率不升** 识别空气时间异常                                                                                                                                                                                                                                                                                                                                                                              | 在备注标注 `slow_sta` 并反映在较高 `busy_load` 与 `P95/P99` 抖动         |
+| **AP 队列隔离策略（`FIFO` vs `FQ`）** | 对比「模式 A 轻载网关小探针 RTT」与「室友正下载但本机未饱和时」的基线偏移：<br>• 若轻载小包也被迫垫高 **30–100 ms**，说明与大流共用单队列（**`FIFO`**）；<br>• 若大流吞吐被拉低但小探针 RTT 仍贴近 **2–5 ms**，说明 AP 启用了流隔离整形（**`FQ`** / Cake）                                                                                                                                                                                                                                                                             | `ap_qdisc`（`FIFO` / `FQ`），决定 ns-3 是否隔离小包与背景大流排队        |
 
 #### 多人连同一 4G/5G 基站的三维采集
 
@@ -490,7 +524,29 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
    - `SINR` 极高（`> 20 dB`）+ `RSRQ` 很差（`< -12 dB`）：信号很好但**基站下挂满活跃用户**，被 PF 调度器切走绝大部分 PRB。
 3. **基于模式 B 的同小区竞争人数反演**：由 `bw_mhz` 与 `sinr_db` 查 3GPP 频谱效率得单用户峰值 $C_{\mathrm{solo}}(\mathrm{bw}, \mathrm{SINR})$，结合模式 B 实测下行饱和吞吐 $R_{\mathrm{obs}}$ 反推当前 TTI 同小区等效活跃竞争 UE 数：
    $$N_{\mathrm{cell\_act}} = \max\!\left(0,\; \mathrm{round}\!\left(\frac{C_{\mathrm{solo}}(\mathrm{bw}, \mathrm{SINR})}{R_{\mathrm{obs}}} - 1\right)\right)$$
-   - **算例**：5G `100 MHz` 频宽下测得 `SINR = 22 dB`（理论单人净速率 $C_{\mathrm{solo}} \approx 600\,\mathrm{Mbps}$），模式 B 实测下行仅 `120 Mbps`，立即可反推出该基站当前存在 $600 / 120 - 1 = 4$ 个同等级活跃竞争终端（`bg_users = 4`）。
+   - **算例**：5G `100 MHz` 频宽下测得 `SINR = 22 dB`，由 3GPP 频谱效率公式得单人峰值 $C_{\mathrm{solo}} = 590.9\,\mathrm{Mbps}$（约 `600 Mbps`）；若模式 B 实测下行仅 `120 Mbps`，立即可反推出该基站当前存在 $\mathrm{round}(590.9 / 120 - 1) = 4$ 个同等级活跃竞争终端（`bg_users = 4`）。
+
+---
+
+### 物理协商速率（LinkSpeed）与轨迹解耦机制
+
+安卓 App 采集界面会实时展示系统的**空口协商速率**（如 `↑1201 ↓1201 Mbps`），但新版 17 列 `*.hd.csv` 却**特意不设 `tx_phy_mbps / rx_phy_mbps` 速率列**。这一解耦设计是半双工无线能够高保真复现的关键：
+
+![物理协商速率的采集解耦与 ns-3 双档速率还原闭环](figures/fig_hd_rate_decouple.svg)
+
+1. **App 里的协商速率从何而来？**
+   并非 App 自行估算，而是直接读取 Android `WifiManager.connectionInfo`（`WifiInfo`）上报的物理层标称速率：`Android 10+` 分别读取 `txLinkSpeedMbps` 与 `rxLinkSpeedMbps`（低版本或无效值时回退 `linkSpeed`）。该数值由网卡驱动依据当前「Wi-Fi 制式 + 频宽 + 空间流数（NSS）+ MCS + 保护间隔（GI）」实时查表得出（例如 `802.11ax / 80 MHz / 2×2 / HE MCS 11` 标称 `1201 Mbps`）；4G/5G 蜂窝免 Root 无此系统 API，上报为 `0`（界面改显示制式与频宽）。
+2. **为何不把协商速率直接写进 `*.hd.csv` 用来控速？**
+   - **理论 PHY 峰值远高于实际净吞吐**：标称 `1201 Mbps` 未扣除前导码、DIFS/退避竞争、BlockAck、A-MPDU 聚合效率与 L2 重传开销，实际可达 MAC/IP 净吞吐通常只有标称值的 `40%–65%`；
+   - **空载省电漂移失真**：手机屏幕点亮但无大流量时，Wi-Fi 驱动常为省电主动降至低 MCS（如 `144 Mbps`），一发大包才瞬间拉升，直接落盘会制造虚假的「空载低带宽」；
+   - **表观结果不能替代物理原因**：协商速率是「射频信道条件 + 协议流量负载」共同作用的结果。若硬写死静态速率，ns-3 物理层将丧失真实的 MCS 降档滞后与重传反馈。
+3. **服务端合成时如何利用协商速率？**
+   采集端仍将 `tx_mbps / rx_mbps` 随 `RADIO_SAMPLE` 遥测发给服务端，但服务端只将其作为**辅助先验（用完即弃）**：先把上报协商速率 $R_{\mathrm{link}}$ 乘以 MAC 净效率折算系数 `0.65`，再与射频经验模型 $C_{\mathrm{model}}(\texttt{tech}, \texttt{bw}, \texttt{rssi})$ 按 `55% / 45%` 加权融合，得到无竞争等效净速率估计：
+   $$\widehat{C}_{\mathrm{phy,eff}} = 0.55 \times (0.65\, R_{\mathrm{link}}) + 0.45 \times C_{\mathrm{model}}(\texttt{tech}, \texttt{bw}, \texttt{rssi})$$
+   该先验用于两件事：(a) 与模式 B 实测饱和速率 $R_{\mathrm{DL}}^{\mathrm{sat}}$ 做比，算出抢占份额 $\alpha_{\mathrm{grab}} = R_{\mathrm{DL}}^{\mathrm{sat}} / \widehat{C}_{\mathrm{phy,eff}}$ 以区分 `ELASTIC / BURSTY / INELASTIC` 并反推 `bg_users`；(b) 无 TDD 实测时辅助估算双端队列的 BDP 下界。
+   - **数值实例**：室内 `5 GHz / 80 MHz` Wi-Fi 6（`RSSI = -48 dBm`，经验模型 $C_{\mathrm{model}} = 520\,\mathrm{Mbps}$），手机 `LinkSpeed` 报 `1201 Mbps`，服务端融合得 $\widehat{C}_{\mathrm{phy,eff}} = 0.55 \times (1201 \times 0.65) + 0.45 \times 520 = 663.4\,\mathrm{Mbps}$。当室友开启下载导致空载 `busy_load = 0.78`（空闲余量 `0.22`），模式 B 实测饱和抢到 $R_{\mathrm{DL}}^{\mathrm{sat}} = 310\,\mathrm{Mbps}$，算得 $\alpha_{\mathrm{grab}} = 310 / 663.4 = 0.467 > 0.22 + 0.12$，立即判定背景流为 **`ELASTIC`** 并反推出 $\mathrm{round}(1 / 0.467 - 1) = 1$ 位室友。
+4. **最终落盘与仿真闭环**：
+   `*.hd.csv` 仅保存**决定信道能力的底层射频因变量**（`tech, freq_mhz, bw_mhz, rssi_dbm, sinr_db, tdd_ul_ratio`）与 **`comment` 中的模式 B 实测净吞吐真值锚点**（`dl_ref / ul_ref / eta_hd` 及闭环校准因子 `dl_scale / ul_scale`）。重放时，ns-3 `phy` 档由底层射频参数闭环涌现真实 MCS，ns-3 `fast` 档则结合物理模型与实测锚点精确还原空口速率。
 
 ---
 
@@ -498,49 +554,49 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
 
 `*.hd.csv` 完全沿用 `*.fd.csv` 的**「变化驱动 + 空值延续」**极简语法（`time_ms = 0` 必填初始状态，之后仅在属性变化时写对应列，留空自动延续上一有效值；末行以 `event=END` 标定总时长）：
 
-| 列名 | 类型 / 约束 | 现场数据源 | ns-3 驱动职责 |
-| :--- | :--- | :--- | :--- |
-| `time_ms` | 非负整数 (`ms`) | 本地单调时钟（`0` 必填） | 驱动事件更新与状态切换 |
-| `tech` | `WIFI4/5/6/7`, `LTE_TDD`, `NR_TDD`, `LTE_FDD` | OS Wi-Fi 标准 / 蜂窝制式 | 自动分派 **802.11 物理引擎** 或 **`CellularAirGate`** |
-| `ssid` | 字符串（蜂窝填 `CELL`） | OS Wi-Fi 接口 | 区分同网漫游（Hold）与跨网切换（Flush） |
-| `ap_id` | 字符串（`BSSID` / `PCI`） | OS Wi-Fi / 蜂窝接口 | `ap_id` 变更触发漫游/切换事件机 |
-| `freq_mhz` | 整数 (`MHz`) | `2412` / `5180` / `3500` | 配置物理载波频段与 SlotTime |
-| `bw_mhz` | 整数 (`MHz`) | `20 / 40 / 80 / 160 / 100` | 设定信道频宽 / PRB 数量上限 |
-| `rssi_dbm` | 实数 (`dBm`) | Wi-Fi RSSI / 蜂窝 RSRP | 驱动精确路径损耗 $\mathrm{Loss} = P_{\mathrm{tx}} - \texttt{rssi\_dbm}$ |
-| `sinr_db` | 实数 (`dB`) | `RSSI - Noise` / 原生 SINR / OBSS 叠加 | 设定 `RxNoiseFigure` 与 BLER，驱动真实 L2 重传 |
-| `busy_load` | 浮点 `[0.0, 0.95]` | L1 `CCA` > L2 `QBSS` > L3 网关探针 > L4 `RSRQ` | 背景空口时间占空比或非弹性 PRB 扣除 |
-| `bg_users` | 非负整数 | QBSS 站点数 / 模式 B 份额反推 / 蜂窝 $N_{\mathrm{cell\_act}}$ | 同 AP 真实背景竞争 STA 数或同小区虚拟竞争 UE 数 |
-| `bg_mode` | `ELASTIC` / `BURSTY` / `INELASTIC` | 模式 B 抢占份额 $\alpha_{\mathrm{grab}}$ 对比 $\rho_{\mathrm{idle}}$ | 决定背景流为 TCP 公平博弈、On-Off 突发或恒定占空 |
-| `ap_qdisc` | `FIFO` / `FQ` | 轻载网关小探针基线偏移对比 | 决定 AP 队列为共享单 FIFO 或流隔离 FQ |
-| `tdd_ul_ratio` | 浮点 `(0, 1)` 或空 | Wi-Fi 留空；TDD 帧上行时隙占比（如 `0.20`） | 驱动 `CellularAirGate` TDD 时隙开关与 ACK 压缩 |
-| `ap_queue_pkts` | 非负整数（1500 B 包） | **模式 B 相 1** 实测 $\widehat{Q}_{\mathrm{AP}}$ | AP / 基站下行队列容量上限（安全缩容） |
-| `sta_queue_pkts` | 非负整数（1500 B 包） | **模式 B 相 3** 实测 $\widehat{Q}_{\mathrm{STA}}$ | 终端上行驱动 / 基站上行队列上限 |
-| `event` | 字符串或空 | `ROAM_HOLD_<ms>MS` / `SOFT_HO_HOLD_<ms>MS` / `HARD_HO_FLUSH` / `END` | 触发暂存（Hold）或瞬间清队（Flush） |
-| `comment` | 字符串 | 物理打标 + 校准锚点（`src=...; eta_hd=...`） | 人工注释与 ns-3 闭环校验基准 |
+| 列名             | 类型 / 约束                                   | 现场数据源                                                           | ns-3 驱动职责                                                                            |
+| :--------------- | :-------------------------------------------- | :------------------------------------------------------------------- | :--------------------------------------------------------------------------------------- |
+| `time_ms`        | 非负整数 (`ms`)                               | 本地单调时钟（`0` 必填）                                             | 驱动事件更新与状态切换                                                                   |
+| `tech`           | `WIFI4/5/6/7`, `LTE_TDD`, `NR_TDD`, `LTE_FDD` | OS Wi-Fi 标准 / 蜂窝制式                                             | 自动分派 **802.11 物理引擎（`phy`）**、**共享空口池（`fast`）** 或 **`CellularAirGate`** |
+| `ssid`           | 字符串（蜂窝填 `CELL`）                       | OS Wi-Fi 接口                                                        | 区分同网漫游（Hold）与跨网切换（Flush）                                                  |
+| `ap_id`          | 字符串（`BSSID` / `PCI`）                     | OS Wi-Fi / 蜂窝接口                                                  | `ap_id` 变更触发漫游/切换事件机                                                          |
+| `freq_mhz`       | 整数 (`MHz`)                                  | `2412` / `5180` / `3500`                                             | 配置物理载波频段与 SlotTime                                                              |
+| `bw_mhz`         | 整数 (`MHz`)                                  | `20 / 40 / 80 / 160 / 100`                                           | 设定信道频宽 / PRB 数量上限                                                              |
+| `rssi_dbm`       | 实数 (`dBm`)                                  | Wi-Fi RSSI / 蜂窝 RSRP                                               | 驱动精确路径损耗 $\mathrm{Loss} = P_{\mathrm{tx}} - \texttt{rssi\_dbm}$                  |
+| `sinr_db`        | 实数 (`dB`)                                   | `RSSI - Noise` / 原生 SINR / OBSS 叠加                               | 设定 `RxNoiseFigure` 与 BLER，驱动真实 L2 / HARQ 重传                                    |
+| `busy_load`      | 浮点 `[0.02, 0.95]`                           | 四级融合（L1 `CCA` > L2 `QBSS` > L3 `GW_PROBE` > L4 `RSRQ`）         | 背景空口时间占空比或非弹性 PRB 扣除                                                      |
+| `bg_users`       | 非负整数                                      | QBSS 站点数 / 模式 B 份额反推 / 蜂窝 $N_{\mathrm{cell\_act}}$        | 同 AP 真实背景竞争 STA 数或同小区虚拟竞争 UE 数                                          |
+| `bg_mode`        | `ELASTIC` / `BURSTY` / `INELASTIC`            | 模式 B 抢占份额 $\alpha_{\mathrm{grab}}$ 对比 $\rho_{\mathrm{idle}}$ | 决定背景流为 TCP 公平博弈、On-Off 突发或恒定占空                                         |
+| `ap_qdisc`       | `FIFO` / `FQ`                                 | 轻载网关小探针基线偏移对比                                           | 决定 AP 队列为共享单 FIFO 或流隔离 FQ                                                    |
+| `tdd_ul_ratio`   | 浮点 `(0, 1)` 或空                            | Wi-Fi 留空；TDD 帧上行时隙占比（如 `0.20`）                          | 驱动 `CellularAirGate` TDD 时隙开关与 ACK 压缩                                           |
+| `ap_queue_pkts`  | 非负整数（1500 B 包）                         | **模式 B 相 1** 实测 $\widehat{Q}_{\mathrm{AP}}$                     | AP / 基站下行队列容量上限（安全缩容）                                                    |
+| `sta_queue_pkts` | 非负整数（1500 B 包）                         | **模式 B 相 3** 实测 $\widehat{Q}_{\mathrm{STA}}$                    | 终端上行驱动 / 基站上行队列上限                                                          |
+| `event`          | 字符串或空                                    | `ROAM_HOLD_<ms>MS` / `SOFT_HO_HOLD_<ms>MS` / `HARD_HO_FLUSH` / `END` | 触发暂存（Hold）或瞬间清队（Flush）                                                      |
+| `comment`        | 字符串                                        | 物理打标 + 校准锚点（`src=...; dl_ref=...; ul_ref=...; eta_hd=...`） | 人工注释、来源审计与 ns-3 速率锚点/闭环校准基准（`dl_scale / ul_scale`）                 |
 
 #### 场景示例一：室内漫游穿墙至室外多人 5G 基站（`room_walk_to_5g.hd.csv`）
 
 **场景**：用户初始在房间内独享 `5 GHz / 80 MHz` Wi-Fi 6（`520/240` 双端队列）；`3000 ms` 室友开始 TCP 全速下载（仅 `busy_load`、`bg_users=1`、`bg_mode=ELASTIC` 变化，其余留空延续）；`6000 ms` 走出房门穿墙衰减；`7500 ms` 同 SSID 漫游至走廊 `2.4 GHz`（35 ms 暂存 Hold，队列缩容）；`11000 ms` 走出楼门硬切入拥挤的室外 5G TDD 基站（清队 Flush，4 个活跃竞争 UE，4:1 下上帧配比）。
 
-| time_ms | tech | ssid | ap_id | freq_mhz | bw_mhz | rssi_dbm | sinr_db | busy_load | bg_users | bg_mode | ap_qdisc | tdd_ul_ratio | ap_queue_pkts | sta_queue_pkts | event | comment |
-| ---: | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- | ---: | ---: | ---: | :--- | :--- |
-| 0 | WIFI6 | HomeMesh | AP1_5G | 5180 | 80 | -48 | 34 | 0.04 | 0 | ELASTIC | FIFO | | 520 | 240 | | 房间内独享 5GHz (`src=QBSS; eta_hd=0.86; dl_ref=410M`) |
-| 3000 | | | | | | | | 0.78 | 1 | ELASTIC | | | | | | 室友开启 TCP 大流下载，空口共享博弈 |
-| 6000 | | | | | | -76 | 14 | 0.25 | 1 | | | | | | | 走出房间隔墙衰减 |
-| 7500 | WIFI5 | | AP2_24G | 2412 | 20 | -61 | 20 | 0.42 | 2 | BURSTY | | | 160 | 120 | ROAM_HOLD_35MS | 漫游至走廊 2.4GHz，35 ms 暂存且队列缩容 |
-| 11000 | NR_TDD | CELL | PCI_308 | 3500 | 100 | -82 | 18 | 0.30 | 4 | ELASTIC | FQ | 0.20 | 960 | 420 | HARD_HO_FLUSH | 出楼门 Wi-Fi 清队硬切 5G TDD（4 竞争 UE） |
-| 15000 | | | | | | | | | | | | | | | END | 结束行 |
+| time_ms | tech   | ssid     | ap_id   | freq_mhz | bw_mhz | rssi_dbm | sinr_db | busy_load | bg_users | bg_mode | ap_qdisc | tdd_ul_ratio | ap_queue_pkts | sta_queue_pkts | event          | comment                                                |
+| ------: | :----- | :------- | :------ | -------: | -----: | -------: | ------: | --------: | -------: | :------ | :------- | -----------: | ------------: | -------------: | :------------- | :----------------------------------------------------- |
+|       0 | WIFI6  | HomeMesh | AP1_5G  |     5180 |     80 |      -48 |      34 |      0.04 |        0 | ELASTIC | FIFO     |              |           520 |            240 |                | 房间内独享 5GHz (`src=QBSS; eta_hd=0.86; dl_ref=410M`) |
+|    3000 |        |          |         |          |        |          |         |      0.78 |        1 | ELASTIC |          |              |               |                |                | 室友开启 TCP 大流下载，空口共享博弈                    |
+|    6000 |        |          |         |          |        |      -76 |      14 |      0.25 |        1 |         |          |              |               |                |                | 走出房间隔墙衰减                                       |
+|    7500 | WIFI5  |          | AP2_24G |     2412 |     20 |      -61 |      20 |      0.42 |        2 | BURSTY  |          |              |           160 |            120 | ROAM_HOLD_35MS | 漫游至走廊 2.4GHz，35 ms 暂存且队列缩容                |
+|   11000 | NR_TDD | CELL     | PCI_308 |     3500 |    100 |      -82 |      18 |      0.30 |        4 | ELASTIC | FQ       |         0.20 |           960 |            420 | HARD_HO_FLUSH  | 出楼门 Wi-Fi 清队硬切 5G TDD（4 竞争 UE）              |
+|   15000 |        |          |         |          |        |          |         |           |          |         |          |              |               |                | END            | 结束行                                                 |
 
 #### 场景示例二：咖啡馆多人突发共享与模式 B 实测解算数值实例（`cafe_multi_user.hd.csv`）
 
 在咖啡馆 `5 GHz / 80 MHz` Wi-Fi 6 环境下原地执行 10 秒模式 B（TDD-Probing）+ 模式 A 遥测，实测原始观测与自动解算结果如下：
 
-| 采集阶段与原始观测信号 | 数值与特征 | 解混叠与参数反演计算 | 写入 `*.hd.csv` 的合成结果 |
-| :--- | :--- | :--- | :--- |
-| **OS 遥测 + 网关探针**（模式 A） | `QBSS util = 44%`，`station_count = 13`，网关小探针平时 `3 ms`、偶发突发毛刺 `14 ms` | 扣除本机探测后外网竞争 $\rho_{\mathrm{bg}} = 0.42$；小包平时无大流垫高 $\to$ 判定 AP 隔离排队 | `busy_load = 0.42`，`bg_users = 12`，`bg_mode = BURSTY`，`ap_qdisc = FQ` |
-| **相 1：下行独占饱和**（模式 B） | 下行交付速率 $\bar{\lambda}_{\mathrm{DL}} = 21.5\,\text{包/ms}$（`258 Mbps`），峰值排队 $\Delta d_{\mathrm{DL}}^{\max} = 22.4\,\mathrm{ms}$ | 按 Little 定律反演 AP 缓冲上限 $\widehat{Q}_{\mathrm{AP}} = \mathrm{round}(22.4 \times 21.5) = 482$ 包 | `ap_queue_pkts = 482`，备注 `dl_ref=258M` |
-| **相 3：上行独占饱和**（模式 B） | 上行交付速率 $\bar{\lambda}_{\mathrm{UL}} = 14.0\,\text{包/ms}$（`168 Mbps`），峰值排队 $\Delta d_{\mathrm{UL}}^{\max} = 15.6\,\mathrm{ms}$ | 按 Little 定律反演终端上行缓冲 $\widehat{Q}_{\mathrm{STA}} = \mathrm{round}(15.6 \times 14.0) = 218$ 包 | `sta_queue_pkts = 218`，备注 `ul_ref=168M` |
-| **相 4b：150 ms 并发校验**（模式 B） | 双向并发测得 $R_{\mathrm{DL}}^{\mathrm{sim}} = 132\,\mathrm{Mbps}$，$R_{\mathrm{UL}}^{\mathrm{sim}} = 54\,\mathrm{Mbps}$ | $\eta_{\mathrm{hd}} = \dfrac{132}{258} + \dfrac{54}{168} = 0.512 + 0.321 = \mathbf{0.83}$ | 确认半双工空口特性，备注 `eta_hd=0.83` 供 ns-3 闭环校验 |
+| 采集阶段与原始观测信号               | 数值与特征                                                                                                                                                                           | 解混叠与参数反演计算                                                                                                                    | 写入 `*.hd.csv` 的合成结果                                               |
+| :----------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------- |
+| **OS 遥测 + 网关探针**（模式 A）     | `QBSS util = 44%`（$u_{\mathrm{raw}}=112$），`station_count = 13`，网关轻探针 $P_{10}=2.1\,\mathrm{ms}$、$P_{50}=3.0\,\mathrm{ms}$、$P_{90}=9.0\,\mathrm{ms}$，$N_{\mathrm{obss}}=4$ | 代入 L2 融合公式：$\max(0.65 \times 0.44 + 0.35 \times \frac{6.9}{18},\; 0.10) = \mathbf{0.42}$；$P_{50} < 8.5\,\mathrm{ms}$ 判为流隔离 | `busy_load = 0.42`，`bg_users = 12`，`bg_mode = BURSTY`，`ap_qdisc = FQ` |
+| **相 1：下行独占饱和**（模式 B）     | 下行交付速率 $\bar{\lambda}_{\mathrm{DL}} = 21.5\,\text{包/ms}$（`258 Mbps`），峰值排队 $\Delta d_{\mathrm{DL}}^{\max} = 22.4\,\mathrm{ms}$                                          | 按 Little 定律反演 AP 缓冲上限 $\widehat{Q}_{\mathrm{AP}} = \mathrm{round}(22.4 \times 21.5) = 482$ 包                                  | `ap_queue_pkts = 482`，备注 `dl_ref=258M`                                |
+| **相 3：上行独占饱和**（模式 B）     | 上行交付速率 $\bar{\lambda}_{\mathrm{UL}} = 14.0\,\text{包/ms}$（`168 Mbps`），峰值排队 $\Delta d_{\mathrm{UL}}^{\max} = 15.6\,\mathrm{ms}$                                          | 按 Little 定律反演终端上行缓冲 $\widehat{Q}_{\mathrm{STA}} = \mathrm{round}(15.6 \times 14.0) = 218$ 包                                 | `sta_queue_pkts = 218`，备注 `ul_ref=168M`                               |
+| **相 4b：150 ms 并发校验**（模式 B） | 双向并发测得 $R_{\mathrm{DL}}^{\mathrm{sim}} = 132\,\mathrm{Mbps}$，$R_{\mathrm{UL}}^{\mathrm{sim}} = 54\,\mathrm{Mbps}$                                                             | $\eta_{\mathrm{hd}} = \dfrac{132}{258} + \dfrac{54}{168} = 0.512 + 0.321 = \mathbf{0.83}$                                               | 确认半双工空口特性，备注 `eta_hd=0.83` 供 ns-3 闭环校验                  |
 
 #### 典型无线现场采集全流程案例
 
@@ -558,7 +614,7 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
 
 - **设备与组网**：仅携带 1 部**免 Root 安卓手机**（已在开发者选项关闭「WLAN 扫描限制」），连入咖啡馆公共 Wi-Fi，对公网 `trace-server` 协同采集。
 - **采集过程与数据产出**：
-  1. **模式 A + 本地第一跳网关探针（60–120 秒）**：App 自动发现咖啡馆路由器的默认网关 IP（如 `192.168.10.1`），每 20 ms 发送 64 B UDP 轻探针测量纯第一跳无线退避抖动；同步解析 `802.11e QBSS Load IE` 读出 `station_count = 13`（`bg_users = 12`）、硬件统计忙占率 `44%`，并观察到轻载小探针平时仅 `3 ms`（未受他人大流垫高，直接判定 `ap_qdisc = FQ`）。
+  1. **模式 A + 本地第一跳网关探针（60–120 秒）**：App 自动发现咖啡馆路由器的默认网关 IP（如 `192.168.10.1`），每 45 ms 发送轻量单跳探针测得 $P_{10} = 2.1\,\mathrm{ms}$、$P_{50} = 3.0\,\mathrm{ms}$、$P_{90} = 9.0\,\mathrm{ms}$；同步解析 `802.11e QBSS Load IE` 读出 `station_count = 13`（`bg_users = 12`）、AP 忙占率 `44%` 及 `4` 个同频邻区，代入 L2 公式融合成 `busy_load = 0.42`（`src=QBSS`），并因轻载小探针中位数 `< 8.5 ms` 判定 `ap_qdisc = FQ`。
   2. **原地 10 秒模式 B 标定**：执行 TDD-Probing 测出当前 AP 队列 `ap_queue_pkts = 482`、终端队列 `sta_queue_pkts = 218`、并发退化比 $\eta_{\mathrm{hd}} = 0.83$，确认属于半双工高频突发争用（`bg_mode = BURSTY`）。
   3. **灵活组合重放**：合成纯无线轨迹 `cafe_multi_user.hd.csv` 后，可在 ns-3 中自由配对家用 `100M` 光纤（`home_100m_fiber.fd.csv`）或劣质跨国回程（`wan_lossy.fd.csv`），分离评估不同有线回程对咖啡馆弱网拥塞控制的影响。
 
@@ -584,43 +640,43 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
 
 根据实验粒度，在 ns-3 基准工具 **`bench-for-ccas`** 中支持两种开箱即用的拓扑连接方式：
 
-| 仿真拓扑模式 | ns-3 节点连接方式 | 适用场景与特点 |
-| :--- | :--- | :--- |
-| **单跳黑盒等效重放** | `Client --(1 Gbps 无损)--> Router --(10 Gbps / 0 ms + Gate_U/D)--> Server` | 直接重放 App 实测公网生成的单份 `Lines` 轨迹；Client 与 Server 均保持 `1 Gbps` 网卡（OS 满阻塞），全部带宽瓶颈、动态排队、Policer 与丢包发生在中间网关 |
-| **多跳物理级联重放** | `Client --[跳1]--> R1 --[跳2]--> R2 --[跳3]--> Server`（`Ipv4GlobalRoutingHelper` 自动建表） | 例如分别加载 `hop1_policer.csv` 与 `hop2_router.csv`，精细复现「跳 1 链路硬截断丢包 + 跳 2 慢速路由器满队溢出」的两级叠加及分段缓冲膨胀 |
+| 仿真拓扑模式         | ns-3 节点连接方式                                                                            | 适用场景与特点                                                                                                                                         |
+| :------------------- | :------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **单跳黑盒等效重放** | `Client --(1 Gbps 无损)--> Router --(10 Gbps / 0 ms + Gate_U/D)--> Server`                   | 直接重放 App 实测公网生成的单份 `Lines` 轨迹；Client 与 Server 均保持 `1 Gbps` 网卡（OS 满阻塞），全部带宽瓶颈、动态排队、Policer 与丢包发生在中间网关 |
+| **多跳物理级联重放** | `Client --[跳1]--> R1 --[跳2]--> R2 --[跳3]--> Server`（`Ipv4GlobalRoutingHelper` 自动建表） | 例如分别加载 `hop1_policer.csv` 与 `hop2_router.csv`，精细复现「跳 1 链路硬截断丢包 + 跳 2 慢速路由器满队溢出」的两级叠加及分段缓冲膨胀                |
 
 ### 核心组件：`LinesLinkGate` 如何逐毫秒还原所有规则
 
 每一条双向链路在正反两个接收设备上各自挂载一个继承自 `ns3::ErrorModel` 的 **`LinesLinkGate`**（通过 `SetReceiveErrorModel` 拦截，高速 `10 Gbps / 0 ms` 载体链路本身零排队、零损耗），通过四个模块严丝合缝落实 `Lines` 规则：
 
-| `Lines` 规范机制 | ns-3 内部实现映射 | 关键工程保障 |
-| :--- | :--- | :--- |
-| **每 `1 ms` 配额刷新与安全缩容** | `Simulator::ScheduleWithContext(nodeId, MilliSeconds(1), &LinesLinkGate::OnTick)` 周期驱动 | 先更新 `queue_capability` 并用 `while (m_bytes > m_limit) pop_back()` **安全队尾截断**（或 `0` 清空），彻底杜绝 `FifoQueueDisc::SetMaxSize` 崩溃；再重置 `m_budgetLeft = speed * 1500`（不攒剩额）并 FIFO 排空老包 |
-| **直通快路、入队与四类丢包** | 重写 `DoCorrupt(Ptr<Packet> p)` 拦截载体链路到达的原始包（返回 `true` 接管转发流程） | 仅当 `m_buffer.empty() && m_budgetLeft > 0` 时走**直通快路**（保证 `queue = 0, speed > 0` Policer 放行前 `speed` 包）；否则检查 `queue_capability` 入队记 `t_enq`，超限立即分账统计 `m_policerDrops` 或 `m_tailDrops` |
-| **同毫秒多批次与 `-1` 物理丢包** | 按该毫秒拆分的 `exactBatches` 依次消耗配额；`-1` 批次直接丢弃并计入 `m_physDrops` | 正常批次按 `Simulator::Schedule(delay_ms, &Deliver)` 投递；默认维护 `m_lastDeliver = max(m_lastDeliver, now + delay)` **保序防伪重传**，到期置 `m_reinject = true` 调用 `m_dev->Receive(p)` 交付 TCP |
-| **端主机 OS 发送队列满阻塞** | Client / Server 侧使用真实 `ns3::TcpSocketBase` 发送缓冲（`SndBufSize`）+ `1 Gbps` 网卡 | 应用层写满本机发送缓冲时自然反压等待而**绝不丢包**，与中间路由器/Policer 的直接丢包彻底分离 |
+| `Lines` 规范机制                 | ns-3 内部实现映射                                                                          | 关键工程保障                                                                                                                                                                                                          |
+| :------------------------------- | :----------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **每 `1 ms` 配额刷新与安全缩容** | `Simulator::ScheduleWithContext(nodeId, MilliSeconds(1), &LinesLinkGate::OnTick)` 周期驱动 | 先更新 `queue_capability` 并用 `while (m_bytes > m_limit) pop_back()` **安全队尾截断**（或 `0` 清空），彻底杜绝 `FifoQueueDisc::SetMaxSize` 崩溃；再重置 `m_budgetLeft = speed * 1500`（不攒剩额）并 FIFO 排空老包    |
+| **直通快路、入队与四类丢包**     | 重写 `DoCorrupt(Ptr<Packet> p)` 拦截载体链路到达的原始包（返回 `true` 接管转发流程）       | 仅当 `m_buffer.empty() && m_budgetLeft > 0` 时走**直通快路**（保证 `queue = 0, speed > 0` Policer 放行前 `speed` 包）；否则检查 `queue_capability` 入队记 `t_enq`，超限立即分账统计 `m_policerDrops` 或 `m_tailDrops` |
+| **同毫秒多批次与 `-1` 物理丢包** | 按该毫秒拆分的 `exactBatches` 依次消耗配额；`-1` 批次直接丢弃并计入 `m_physDrops`          | 正常批次按 `Simulator::Schedule(delay_ms, &Deliver)` 投递；默认维护 `m_lastDeliver = max(m_lastDeliver, now + delay)` **保序防伪重传**，到期置 `m_reinject = true` 调用 `m_dev->Receive(p)` 交付 TCP                  |
+| **端主机 OS 发送队列满阻塞**     | Client / Server 侧使用真实 `ns3::TcpSocketBase` 发送缓冲（`SndBufSize`）+ `1 Gbps` 网卡    | 应用层写满本机发送缓冲时自然反压等待而**绝不丢包**，与中间路由器/Policer 的直接丢包彻底分离                                                                                                                           |
 
 ### 半双工无线跳重放与多人共享接入模拟
 
 当 `bench-for-ccas` 识别到输入文件为 `*.hd.csv` 时，可通过 `--wirelessEngine=fast|phy` 在同一份轨迹上按需切换**快扫与精仿双档引擎**，并与后续 `*.fd.csv` 跳共享同一套终端协议栈与评测口径：
 
-- **`fast` 档（共享空口时间池 `HalfDuplexAirGate` / `CellularAirGate`，默认）**：上行与下行共享同一个 `1 ms` 空口时间预算，严格满足半双工时间守恒 $\frac{r_{\mathrm{DL}}}{C_{\mathrm{DL}}} + \frac{r_{\mathrm{UL}}}{C_{\mathrm{UL}}} \le \eta_{\mathrm{hd}}$；蜂窝制式叠加每 `1 ms` TTI 比例公平（PF）多用户 PRB 调度、TDD 时隙门控与 4–8 ms HARQ 微抖动。仿真速度与有线 `LinesLinkGate` 同级，适合大规模 CCA 对比与 4G/5G 全量评测。
-- **`phy` 档（原生 802.11ax 物理级重放，`WIFI4/5/6/7`）**：启用真实 ns-3 `802.11ax` MAC/PHY、多用户真实背景 `WifiNetDevice` 与 OBSS 邻区，由物理协议栈闭环涌现 CSMA/CA 退避、A-MPDU 动态聚合与 ACK 碰撞，消除反事实偏差，适合 Wi-Fi 终极精测与论文对比。
+- **`fast` 档（共享空口时间池 `HalfDuplexAirMedium` / `CellularAirGate`，默认）**：由 `tech / bw_mhz / rssi_dbm / sinr_db`（及实测锚点 `dl_ref / ul_ref`）计算无竞争基准净速率，再于同一 `1 ms` 空口预算池中严格满足半双工时间守恒 $\frac{r_{\mathrm{DL}}}{C_{\mathrm{DL}}} + \frac{r_{\mathrm{UL}}}{C_{\mathrm{UL}}} \le \eta_{\mathrm{hd}}$；蜂窝制式叠加每 `1 ms` TTI 比例公平（PF）PRB 调度、TDD 时隙门控与 HARQ 重传微抖动。仿真速度与有线 `LinesLinkGate` 同级，适合大规模 CCA 对比与 4G/5G 全量评测。
+- **`phy` 档（原生 802.11ax 物理级重放，`WIFI4/5/6/7`）**：启用真实 ns-3 `802.11n/ac/ax` MAC/PHY、多用户真实背景 `WifiNetDevice` 与 OBSS 邻区，由 `MatrixPropagationLossModel`、动态 `RxNoiseFigure` 与 `ThompsonSamplingWifiManager` 闭环涌现真实 MCS 自适应、CSMA/CA 退避、A-MPDU 聚合与 ACK 碰撞，消除反事实偏差，适合 Wi-Fi 终极精测与论文对比。
 
 ![ns-3 半双工无线多人共享接入与两跳级联架构](figures/fig_hd_ns3_multiuser.svg)
 
-#### 路径 A：Wi-Fi 物理级重放（`WIFI4/5/6/7`）
+#### 路径 A：Wi-Fi 物理级重放（`--wirelessEngine=phy`，`WIFI4/5/6/7`）
 
 构造 `Client(STA_0) + K 个同 AP 背景竞争终端(STA_1..K) + OBSS 邻区 AP <--[ns-3 原生 802.11 半双工 MAC/PHY]--> 路由器 AP <--[后续 *.fd.csv 跳]--> Server` 拓扑，关键列 1-to-1 映射与工程避坑如下：
 
-| `*.hd.csv` 字段 | ns-3 内部精确映射 | 关键工程避坑要点 |
-| :--- | :--- | :--- |
-| `tech` / `freq_mhz` / `bw_mhz` | 配置 `WifiHelper::SetStandard`（`80211n/ac/ax`）与 `ChannelSettings`（如 `{0, 80, BAND_5GHZ, 0}`） | 漫游或跨频段切换时通过 `WifiPhy::SetOperatingChannel` 动态改频宽与载波 |
-| `rssi_dbm` | 使用 **`MatrixPropagationLossModel`** / **`DynamicRssLossModel`** 精确设定损耗 $\mathrm{Loss}_{\mathrm{dB}} = P_{\mathrm{tx}} - \texttt{rssi\_dbm}$ | **严禁通过「瞬移 STA 坐标」近似衰减**，消除 2.4G/5G 参考损耗差异与几何失真，接收电平精确到 `0.1 dB` |
-| `sinr_db` | 由 $\mathrm{Noise}_{\mathrm{dBm}} = \texttt{rssi\_dbm} - \texttt{sinr\_db}$ 动态调整 `WifiPhy::SetRxNoiseFigure` | 由 `TableBasedErrorRateModel` 精确算出帧错误率与 BlockAck L2 重传 |
-| **MCS 速率自适应** | 选用 **`ThompsonSamplingWifiManager`** 或 **`MinstrelHtWifiManager`** | **严禁使用理想无损耗 `IdealWifiManager`**，确保穿墙骤降时产生真实的 MCS 降档滞后与丢包毛刺 |
-| `ap_queue_pkts` / `sta_queue_pkts` | 在 AP 下行接口与 STA 上行接口前挂支持安全队尾截断的队列门控，底层 `WifiMacQueue` 仅保留够拼 1–2 个 A-MPDU 的极小容量 | 彻底规避**双重缓冲（Double Buffering）**与运行期直接调用 `FifoQueueDisc::SetMaxSize` 导致的 `NS_FATAL` 崩溃 |
-| `event`（`HOLD` / `FLUSH`） | `ROAM_HOLD_<ms>MS` 暂停队列出队维持 `<ms>` 毫秒不丢包并切信道；`HARD_HO_FLUSH` 清空两端积压包计入 `m_flushDrops` | 与 `*.fd.csv` 中的 `Hold / Flush` 语义完全一致 |
+| `*.hd.csv` 字段                    | ns-3 内部精确映射                                                                                                                                                                                                                                                           | 关键工程避坑要点                                                                                       |
+| :--------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------- |
+| `tech` / `freq_mhz` / `bw_mhz`     | 配置 `WifiHelper::SetStandard`（`80211n/ac/ax`）与 `ChannelSettings`（如 `{0, 80, BAND_5GHZ, 0}`）                                                                                                                                                                          | 漫游或跨频段切换时通过更新 `ChannelSettings` 动态切换载波频段与频宽                                    |
+| `rssi_dbm`                         | 固定 $P_{\mathrm{tx}} = 20\,\mathrm{dBm}$，使用 **`MatrixPropagationLossModel`** 精确设定路径损耗 $\mathrm{Loss}_{\mathrm{dB}} = \mathrm{clip}(20 - \texttt{rssi\_dbm},\; 10,\; 130)$                                                                                       | **严禁通过「瞬移 STA 坐标」近似衰减**，消除 2.4G/5G 参考损耗差异与几何失真，接收电平精确到 `0.1 dB`    |
+| `sinr_db`                          | 按带宽热噪声 $N_{\mathrm{thermal}} = -173.98 + 10\log_{10}(\texttt{bw\_mhz} \times 10^6)\,\mathrm{dBm}$ 精确调整接收噪声系数 $\mathrm{NF}_{\mathrm{rx}} = \mathrm{clip}\bigl((\texttt{rssi\_dbm} - \texttt{sinr\_db}) - N_{\mathrm{thermal}},\; 3,\; 35\bigr)\,\mathrm{dB}$ | 交由 `TableBasedErrorRateModel` 精确算出帧错误率与 BlockAck L2 重传                                    |
+| **MCS 速率自适应**                 | 选用 **`ThompsonSamplingWifiManager`**（亦可选 `MinstrelHtWifiManager`），在线依据收发成败动态探索 MCS 档位                                                                                                                                                                 | **严禁使用理想无损耗 `IdealWifiManager`**，确保穿墙骤降时产生真实的 MCS 降档滞后与丢包毛刺             |
+| `ap_queue_pkts` / `sta_queue_pkts` | 在 AP/STA 挂载 `TrafficControlLayer`（`FifoQueueDisc` / `FqCoDelQueueDisc`）并由 `SafeResizeQueueDisc` 先出队截断再 `SetMaxSize`；底层 `WifiMacQueue::MaxSize` 缩至 `24p`                                                                                                   | 彻底规避**双重缓冲（Double Buffering）**与运行期队列非空时直接调用 `SetMaxSize` 导致的 `NS_FATAL` 崩溃 |
+| `event`（`HOLD` / `FLUSH`）        | `ROAM_HOLD_<ms>MS` 临时注入 `145 dB` 遮断维持 `<ms>` 毫秒保队不丢并切信道；`HARD_HO_FLUSH` 清空两端队列计入 `m_flushDrops`                                                                                                                                                  | 与 `*.fd.csv` 中的 `Hold / Flush` 语义完全一致                                                         |
 
 **多人连同一 Wi-Fi AP 的精细模拟**：在同一个 AP 下挂载 `bg_users`（$K$）个真实 `WifiNetDevice` 背景终端节点，按以下规则还原多用户半双工竞争：
 
@@ -628,19 +684,41 @@ App 主界面提供独立的**「校对时间」**按钮、「启用已校准时
   - **`ELASTIC`**：为每个背景 `STA_j` 建立对等长连接（默认 `TcpCubic`），自动与被测 `STA_0` 一起争夺 CSMA/CA 退避机会并按真实拥塞控制博弈让出公平份额；
   - **`BURSTY` / `INELASTIC`**：挂载 On-Off 突发流或恒定 UDP 流，按**空口时间守恒**精确反算发包率，确保无论 `20 MHz` 还是 `160 MHz` 频宽，背景流量消耗的物理空口时间占空比严格吻合 `busy_load`：
     $$\lambda_{\mathrm{bg}} = \frac{\texttt{busy\_load}}{L_{\mathrm{bg}} / R_{\mathrm{bg,phy}} + T_{\mathrm{oh}}}$$
-    其中 $L_{\mathrm{bg}}$ 为帧长（含 MAC/PHY 前导开销 $T_{\mathrm{oh}}$），$R_{\mathrm{bg,phy}}$ 为背景节点协商 PHY 速率；
-  - **慢节点与邻区干扰**：若轨迹标注存在低 MCS 慢节点，将部分背景 `STA_j` 设为较低 RSSI 以触发物理层慢速发包拖累；若存在同信道 OBSS 邻区，挂载邻区 AP+STA 对通过物理 CCA 相互退避。
-- **AP 队列隔离（`ap_qdisc`）**：`FIFO` 模式下，`STA_0` 与背景 `STA_1..K` 的下行包共用同一个 `ap_queue_pkts` 队列（大流可直接把小流或 ACK 延迟垫高数十毫秒）；`FQ` 模式下为每个终端流分配独立子队列并执行流级 Deficit Round Robin（DRR）公平出队。
+    其中 $L_{\mathrm{bg}}$ 为帧长（含 MAC/PHY 前导开销 $T_{\mathrm{oh}}$），$R_{\mathrm{bg,phy}}$ 为背景节点估算 PHY 净速率；
+  - **慢节点与邻区干扰**：若轨迹标注 `slow_sta`，将部分背景 `STA_j` 设为较低 RSSI（如 `-78 dBm`）以触发物理层慢速发包拖累；若存在同信道 OBSS 邻区，挂载邻区 AP+STA 对通过物理 CCA 相互退避。
+- **AP 队列隔离（`ap_qdisc`）**：`FIFO` 模式下，`STA_0` 与背景 `STA_1..K` 的下行包共用同一个 `FifoQueueDisc`（大流可直接把小流或 ACK 延迟垫高数十毫秒）；`FQ` 模式下切换为 `FqCoDelQueueDisc`（关闭 ECN），为每个终端流提供流级 DRR 公平出队隔离。
 
-#### 路径 B：4G/5G 蜂窝共享空口模拟（`LTE_TDD / NR_TDD / LTE_FDD`）
+#### 路径 B：快速共享空口与蜂窝调度引擎（`--wirelessEngine=fast`，默认档）
 
-ns-3 原生 `lte` / `5G-LENA` 模块庞大且不支持跨 Wi-Fi/蜂窝无缝运行时切换。为此，针对蜂窝接入跳实现轻量级 **`CellularAirGate`**（直接挂载在载体链路上，仿真速度与 `LinesLinkGate` 同级）：
+ns-3 原生 `lte` / `5G-LENA` 模块庞大且不支持跨 Wi-Fi/蜂窝无缝运行时切换；大规模 CCA 批量对比亦需要与 `LinesLinkGate` 同级的仿真吞吐速度。为此，系统在高速无损载体链路上实现了统一的 **`HalfDuplexAirMedium` / `CellularAirGate`**，将 `*.hd.csv` 逐毫秒精确映射为三步确定性动力学：
 
-1. **瞬时小区单人容量 $C_{\mathrm{solo}}(t)$**：由 `bw_mhz`（PRB 数）与 `sinr_db` 查 3GPP 256-QAM 频谱效率表得出。
-2. **每 `1 ms` TTI 比例公平（PF）多用户 PRB 调度**：在 `CellularAirGate` 内部维护被测 `UE_0` 的独立 RLC 队列（上限 `ap_queue_pkts / sta_queue_pkts`）以及 $K = \texttt{bg\_users}$ 个虚拟竞争 `UE_1..K` 队列。每个 `1 ms` TTI 扣除固定非弹性占空 $\rho_{\mathrm{inelastic}}$ 后，按各活跃队列的 PF 权重（默认均等，也可设置非均衡业务）实时计算本 TTI 分配给 `UE_0` 的瞬时吞吐上限：
-   $$C_{\mathrm{UE0}}(t) = C_{\mathrm{solo}}(t)\cdot (1 - \rho_{\mathrm{inelastic}})\cdot \frac{w_0(t)}{w_0(t) + \sum_{j=1}^{K} w_j(t)}$$
-   - 当 `bg_mode = ELASTIC` 且背景虚拟 UE 均有积压时，5 个活跃 UE 自动五分 PRB；若其他 UE 突发间隙队列为空（`w_j = 0`），`UE_0` 立刻弹性抢占全部剩余 PRB。
-3. **TDD 时隙门控与 HARQ 微抖动**：依据 `tdd_ul_ratio` 在 `2.5 ms` / `5 ms` TDD 周期内交替开放下行/上行闸门（上行关闭期间的 TCP ACK 在 `sta_queue_pkts` 暂存并随上行时隙成簇释放，精确复现 **TDD ACK 压缩**）；依据 `sinr_db` 查 BLER（约 1%–10%），对首传失败包注入 `4–8 ms` 逐包 HARQ 重传微抖动，超过最大重传次数则物理丢包。
+1. **无竞争基准净速率还原（`EstimateHdUncontendedMbps`）**：
+   - **Wi-Fi 2×2 MAC 饱和净速率模型**：
+     $$C_{\mathrm{DL}}^{\mathrm{wifi}} = 410 \cdot f_{\mathrm{std}} \cdot \mathrm{clip}\!\left(\frac{\texttt{bw\_mhz}}{80},\; 0.20,\; 2.0\right) \cdot \left(\mathrm{clip}\!\left(\frac{\min(\texttt{sinr\_db},\, \texttt{rssi\_dbm}+95) - 2}{33},\; 0.04,\; 1.08\right)\right)^{1.15}, \qquad C_{\mathrm{UL}}^{\mathrm{wifi}} = 0.80\, C_{\mathrm{DL}}^{\mathrm{wifi}}$$
+     其中标准系数 $f_{\mathrm{std}}$ 对应 `WIFI4 = 0.55`、`WIFI5 = 0.80`、`WIFI6 = 1.00`、`WIFI7 = 1.15`。
+   - **4G / 5G 蜂窝 3GPP 256-QAM 频谱效率模型**：
+     $$\mathrm{SE} = \mathrm{clip}\!\bigl(0.95\log_2(1 + 10^{\texttt{sinr\_db}/10}),\; 0.35,\; 7.2\bigr), \qquad C_{\mathrm{solo}} = \max\!\bigl(4.0,\; \texttt{bw\_mhz} \times 0.85 \times \mathrm{SE}\bigr)$$
+     TDD 制式按上行时隙占比 $r_{\mathrm{ul}} = \texttt{tdd\_ul\_ratio}$ 与下行占比 $r_{\mathrm{dl}} = \max(0.10,\; 1 - r_{\mathrm{ul}} - 0.05)$（预留 `5%` 保护间隔）切分上下行；FDD 制式下行取 $C_{\mathrm{solo}}$、上行取 $0.45\,C_{\mathrm{solo}}$。
+   - **实测锚点优先覆写与闭环缩放**：若当前行 `comment` 携带模式 B 实测的 `dl_ref / ul_ref`，直接优先替换上述模型值；最终统一乘以闭环校准系数 `dl_scale / ul_scale`（默认 `1.0`）。
+2. **共享空口预算池与多用户竞争调度**：
+   - **Wi-Fi 半双工共享池**：每包消耗的空口时间为 $t_{\mathrm{air}}(L) = 0.025\,\mathrm{ms} + \frac{8L}{1000\,C}$（其中 `0.025 ms` 为均摊 DIFS + 退避 + BlockAck 开销），上下行交替共享同一个 `1 ms` 预算池；当上下行均活跃时，总预算乘以并发退化因子 $\min(1,\, \eta_{\mathrm{hd}})$；背景竞争按 `bg_mode` 缩放可用份额——`ELASTIC` 取 $\frac{1}{1+K}$，`BURSTY` 每 `20 ms` 按 `busy_load` 概率在 `0.15 / 0.96` 间突发切换，`INELASTIC` 取 $1 - \texttt{busy\_load}$。
+   - **4G / 5G 每 `1 ms` TTI 比例公平（PF）调度 + TDD 时隙门控**：在 `CellularAirGate` 内部维护被测 `UE_0` 的独立上下行 RLC 队列（上限 `ap_queue_pkts / sta_queue_pkts`）以及 $K = \texttt{bg\_users}$ 个虚拟竞争 `UE_1..K`，每个 `1 ms` TTI 叠加 `±10%`（20 ms 更新）快衰落并计算分配给 `UE_0` 的瞬时 PRB 份额：
+     $$C_{\mathrm{UE0}}(t) = C_{\mathrm{solo}}(t)\cdot (1 - \rho_{\mathrm{inelastic}})\cdot \frac{w_0(t)}{w_0(t) + \sum_{j=1}^{K} w_j(t)}$$
+     其中 `ELASTIC` 下均等分享 $\frac{1}{1+K}$，`BURSTY` 每 `40 ms` 随机采样活跃竞争 UE 数（背景突发间隙队列为空时 `UE_0` 自动抢占全部剩余 PRB），`INELASTIC` 则直接扣除 `busy_load`。同时在 `5 ms` TDD 周期内按 `tdd_ul_ratio` 交替开关上下行闸门（上行关闭期间的 TCP ACK 暂存于 `sta_queue_pkts` 并在上行时隙成簇释放，精确复现 **TDD ACK 压缩**）。
+3. **SINR 驱动的误码重传、物理丢包与休眠唤醒**：
+   统一按 `sinr_db` 计算单次传输块错误率：
+   $$\mathrm{BLER} = \mathrm{clip}\!\bigl(0.12\,e^{-0.20\,(\texttt{sinr\_db} - 6.0)},\; 0.001,\; 0.16\bigr)$$
+   首传失败时注入逐包重传微抖动（Wi-Fi L2 重传 `+2 ms`、蜂窝 HARQ `+6 ms`）；最大重传耗尽时分别以 $\mathrm{BLER}^3$（Wi-Fi）或 $\mathrm{BLER}^4$（蜂窝）触发物理丢包计入 `m_physDrops`；静默超时后的首个突发包则按 `wake_ms` 注入 Wi-Fi PSM / 5G DRX 唤醒延迟。
+
+#### 全链路数值贯通算例：从终端观测到 ns-3 双档还原
+
+下表选取 3 个典型无线状态，完整展示「终端观测 → `*.hd.csv` 落盘 → ns-3 双档还原」的一一对应数值关系：
+
+| 场景状态                                  | 终端原始观测（含协商速率）                                                                       | `*.hd.csv` 关键落盘字段                                                                                | ns-3 `fast` 档公式还原结果                                                                                                                                                                                   | ns-3 `phy` 档物理参数映射                                                                                                                                              |
+| :---------------------------------------- | :----------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **客厅近点独享**<br>（Wi-Fi 6 `5 GHz`）   | `LinkSpeed = 1201 Mbps`<br>`RSSI = -48`, `SINR = 34`, `QBSS = 4%`<br>模式 B 实测 `dl_ref = 410M` | `WIFI6, 5180, 80, -48, 34, 0.04, 0`<br>`comment: dl_ref=410M; eta_hd=0.86`<br>（**不存** `1201 Mbps`） | 模型算得 $395.7\,\mathrm{Mbps}$，由 `dl_ref` 锚定为 **`410.0 Mbps`**；$\mathrm{BLER} = 0.10\%$                                                                                                               | $\mathrm{Loss} = 68\,\mathrm{dB}$；$N_{\mathrm{thermal}} = -94.95\,\mathrm{dBm}$ $\to \mathrm{NF}_{\mathrm{rx}} = 12.95\,\mathrm{dB}$；`ThompsonSampling` 稳定跑高 MCS |
+| **卧室隔墙弱信号**<br>（Wi-Fi 6 `5 GHz`） | `LinkSpeed = 288 Mbps`<br>`RSSI = -76`, `SINR = 14`, `busy = 0.25`<br>同 AP 1 位弹性室友下载     | `WIFI6, 5180, 80, -76, 14, 0.25, 1, ELASTIC`                                                           | 模型算得 $C_{\mathrm{DL}} = 128.1\,\mathrm{Mbps}$、$C_{\mathrm{UL}} = 102.5\,\mathrm{Mbps}$；单 1500 B 包耗时 `0.119 ms`；$\mathrm{BLER} = 2.42\%$；与室友 1:1 竞争                                          | $\mathrm{Loss} = 96\,\mathrm{dB}$；$\mathrm{NF}_{\mathrm{rx}} = 4.95\,\mathrm{dB}$；触发真实 MCS 降档滞后与 L2 重传，与背景 TCP `STA_1` 公平博弈                       |
+| **早高峰地铁口**<br>（5G `NR_TDD`）       | 免 Root 无蜂窝 `LinkSpeed`（报 `0`）<br>`100 MHz`, `RSRP = -82`, `SINR = 22`, `RSRQ = -14`       | `NR_TDD, 3500, 100, -82, 22, 0.43, 4, ELASTIC, FQ, 0.20`                                               | $\mathrm{SE} = 6.95\,\mathrm{bit/s/Hz}$ $\to C_{\mathrm{solo}} = 590.9\,\mathrm{Mbps}$；TDD 净容量下 `443.2` / 上 `118.2 Mbps`；5 用户 PF 均分得下 **`88.6`** / 上 **`23.6 Mbps`**；$\mathrm{BLER} = 0.49\%$ | 蜂窝制式统一由 `fast` 档 `CellularAirGate` 高速执行（代表性轨迹可选 `5G-LENA` 交叉校验）                                                                               |
 
 #### 两跳联合运行与多 CCA 闭环保真度校验
 
@@ -663,23 +741,23 @@ ns-3 原生 `lte` / `5G-LENA` 模块庞大且不支持跨 Wi-Fi/蜂窝无缝运�
 
 遵循顶会拥塞控制评测规范，仿真器将**网络排队膨胀**、**传输重传代价**与**应用层真实完成体验**严格拆开统计（排队时延只算成功过队的 IP 包，绝不把丢包等待和重传卡顿混进 `qdelay`，后者由重传率、`RTO` 与 `FCT / RCT` 独立刻画）：
 
-| 指标维度 | 具体输出字段与统计口径 | 核心评测作用 |
-| :--- | :--- | :--- |
-| **应用层有效吞吐与归一化效能（`Goodput` & `Normalized Power`）** | `goodput_mbps`（及时间加权容量 `cap_mbps`、链路利用率 `util`）与 $\text{Norm Power} = \text{Util} \cdot \frac{\mathrm{RTT}_{\mathrm{base}}}{\mathrm{RTT}_{\mathrm{base}} + d_q} \in (0, 1]$（同步汇报均值 `norm_power_mean` 与尾部 `norm_power_p95`） | `Normalized Power` 将 `bulk` 长流的吞吐利用率与排队延迟膨胀折合为 $[0, 1]$ 无量纲指标：跑满且零排队接近 `1.0`，Bufferbloat 会被直接惩罚 |
-| **端到端纯排队时延（`e2e_qdelay`）** | `e2e_qdelay (P50 / P95 / P99)`：由 `QDelayAccumTag` 沿多跳累加成功出队包在缓冲区停留时长 $t_{\mathrm{deq}} - t_{\mathrm{enq}}$（**不含 `delay_ms` 与丢包等待**）；多跳同步输出分跳明细 | 纯粹衡量算法是否把路由器队列塞爆（Bufferbloat） |
-| **重传代价与网络 RTT** | `retrans (pkts / pct% / rto)` + `tcp_rtt (P50 / P95 / P99)` + 四类分账丢包（`tail / policer / phys / flush`）；$\text{重传率} = \text{重传包数} / \text{总发送包数} \times 100\%$ | 分辨「贴线低丢包」与「靠高重传硬顶吞吐」，并暴露 `CA_LOSS` 触发的 `RTO` 严重卡顿次数 |
-| **应用层完成时间（`FCT / RCT`）** | `rct (P50 / P95 / P99)`（`--workload=rct` 或 trace 驱动 `--workload=http2` 回放 `datasets/workloads/http2_mux_rr.csv`）：从应用层首次提交帧/请求到对端按序收齐最后一字节的**绝对耗时（ms）** | **完整包含排队 + 传播 + 丢包检测 + 重传 + HTTP/2 单连接多流队头阻塞**，衡量真实应用级卡顿 |
-| **流完成时间膨胀比（`FCT Slowdown`）** | $\mathrm{FCT\ Slowdown} = \mathrm{FCT}_{\mathrm{actual}} / \mathrm{FCT}_{\mathrm{ideal}} \ge 1.0\times$，其中 $\mathrm{FCT}_{\mathrm{ideal}} = \mathrm{RTT}_{\min} + \text{FlowSize}/C$（长连接单向请求/HTTP2 帧为 $d_{\mathrm{base}}^{\uparrow} + \text{ReqSize}/C$；跨帧汇总几何均值 `gmean` 与 `P95`） | 无量纲倍数，既可用于 Poisson 混合长短流（`fct`），也可与 `bulk` 归一化 Power 组合为综合评分 $\sqrt{\mathrm{NormPower} / \mathrm{Slowdown}_{\mathrm{gmean}}}$ |
+| 指标维度                                                         | 具体输出字段与统计口径                                                                                                                                                                                                                                                                                    | 核心评测作用                                                                                                                                                 |
+| :--------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **应用层有效吞吐与归一化效能（`Goodput` & `Normalized Power`）** | `goodput_mbps`（及时间加权容量 `cap_mbps`、链路利用率 `util`）与 $\text{Norm Power} = \text{Util} \cdot \frac{\mathrm{RTT}_{\mathrm{base}}}{\mathrm{RTT}_{\mathrm{base}} + d_q} \in (0, 1]$（同步汇报均值 `norm_power_mean` 与尾部 `norm_power_p95`）                                                     | `Normalized Power` 将 `bulk` 长流的吞吐利用率与排队延迟膨胀折合为 $[0, 1]$ 无量纲指标：跑满且零排队接近 `1.0`，Bufferbloat 会被直接惩罚                      |
+| **端到端纯排队时延（`e2e_qdelay`）**                             | `e2e_qdelay (P50 / P95 / P99)`：由 `QDelayAccumTag` 沿多跳累加成功出队包在缓冲区停留时长 $t_{\mathrm{deq}} - t_{\mathrm{enq}}$（**不含 `delay_ms` 与丢包等待**）；多跳同步输出分跳明细                                                                                                                    | 纯粹衡量算法是否把路由器队列塞爆（Bufferbloat）                                                                                                              |
+| **重传代价与网络 RTT**                                           | `retrans (pkts / pct% / rto)` + `tcp_rtt (P50 / P95 / P99)` + 四类分账丢包（`tail / policer / phys / flush`）；$\text{重传率} = \text{重传包数} / \text{总发送包数} \times 100\%$                                                                                                                         | 分辨「贴线低丢包」与「靠高重传硬顶吞吐」，并暴露 `CA_LOSS` 触发的 `RTO` 严重卡顿次数                                                                         |
+| **应用层完成时间（`FCT / RCT`）**                                | `rct (P50 / P95 / P99)`（`--workload=rct` 或 trace 驱动 `--workload=http2` 回放 `datasets/workloads/http2_mux_rr.csv`）：从应用层首次提交帧/请求到对端按序收齐最后一字节的**绝对耗时（ms）**                                                                                                              | **完整包含排队 + 传播 + 丢包检测 + 重传 + HTTP/2 单连接多流队头阻塞**，衡量真实应用级卡顿                                                                    |
+| **流完成时间膨胀比（`FCT Slowdown`）**                           | $\mathrm{FCT\ Slowdown} = \mathrm{FCT}_{\mathrm{actual}} / \mathrm{FCT}_{\mathrm{ideal}} \ge 1.0\times$，其中 $\mathrm{FCT}_{\mathrm{ideal}} = \mathrm{RTT}_{\min} + \text{FlowSize}/C$（长连接单向请求/HTTP2 帧为 $d_{\mathrm{base}}^{\uparrow} + \text{ReqSize}/C$；跨帧汇总几何均值 `gmean` 与 `P95`） | 无量纲倍数，既可用于 Poisson 混合长短流（`fct`），也可与 `bulk` 归一化 Power 组合为综合评分 $\sqrt{\mathrm{NormPower} / \mathrm{Slowdown}_{\mathrm{gmean}}}$ |
 
 #### `FCT` 与 `FCT Slowdown` 的核心区别
 
 - **`FCT / RCT` 看绝对时间（毫秒 `ms`）**：一条 `10 KB` 小流花 `100.8 ms` 看似很快，一条 `10 MB` 大流花 `900 ms` 看似很慢——若混在一起求均值或分位数，大流的绝对时间会彻底淹没小流遭遇的严重卡顿。
 - **`FCT Slowdown` 看相对膨胀倍数（越接近 `1.0×` 越好）**：先除以「无任何竞争与排队时的理论最快完成时间 $\mathrm{FCT}_{\mathrm{ideal}}$」，把不同尺寸的流拉到同一起跑线。以 `100 Mbps / RTT_min = 20 ms` 链路遭遇 `+80 ms` 拥塞排队（或一次快速重传）为例：
 
-| 流尺寸 | 理论最快 $\mathrm{FCT}_{\mathrm{ideal}}$ | 实际完成 $\mathrm{FCT}_{\mathrm{actual}}$ | **`FCT Slowdown`** | 结论 |
-| :--- | ---: | ---: | ---: | :--- |
-| **`10 KB` 小流**（RPC / 网页对象） | $20 + 0.8 = 20.8\,\mathrm{ms}$ | $100.8\,\mathrm{ms}$ | **`4.85×`** | 多花近 4 倍时间，**交互严重卡顿** |
-| **`10 MB` 大流**（文件下载） | $20 + 800 = 820.0\,\mathrm{ms}$ | $900.0\,\mathrm{ms}$ | **`1.10×`** | 仅慢了 10%，**用户几乎无感** |
+| 流尺寸                             | 理论最快 $\mathrm{FCT}_{\mathrm{ideal}}$ | 实际完成 $\mathrm{FCT}_{\mathrm{actual}}$ | **`FCT Slowdown`** | 结论                              |
+| :--------------------------------- | ---------------------------------------: | ----------------------------------------: | -----------------: | :-------------------------------- |
+| **`10 KB` 小流**（RPC / 网页对象） |           $20 + 0.8 = 20.8\,\mathrm{ms}$ |                      $100.8\,\mathrm{ms}$ |        **`4.85×`** | 多花近 4 倍时间，**交互严重卡顿** |
+| **`10 MB` 大流**（文件下载）       |          $20 + 800 = 820.0\,\mathrm{ms}$ |                      $900.0\,\mathrm{ms}$ |        **`1.10×`** | 仅慢了 10%，**用户几乎无感**      |
 
 > **选用原则**：若所有测试请求/视频帧尺寸固定（例如统一 `64 KB`），`RCT` 与 `FCT Slowdown` 完全正比，直接报 `RCT (P50 / P95 / P99)` 更直观；若负载包含从 `KB` 到 `MB` 跨越几个数量级的混合流分布，必须按流大小分桶汇报 **`FCT Slowdown`**。
 
@@ -723,33 +801,33 @@ python3 ns3-overlay/scratch/bench-for-ccas/run_bench.py --dataset path/to/trace.
 
 在 `bench-for-ccas` 中针对 4 组示例轨迹（`warmupS = 1 s`）对 **CUBIC** 与 **BBR** 进行实测对照，得到以下典型结果：
 
-| 测试场景与模式 | 算法 | Goodput (Mbps) | `e2e_qdelay` `P50/P95/P99` (ms) | 重传 (`pkts / % / rto`) | 关键现象与差异结论 |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **家宽非对称 + `-1` 丢包**<br>（`home_duplex.csv`，`bulk` 20 s） | **CUBIC** | 36.61 | 29.99 / 92.99 / 98.57 | `64 / 0.11% / 0` | 塞满队列触发 `62` 次尾丢 + `2` 次 `-1` 物理丢包 |
-| | **BBR** | 36.42 | 19.58 / 66.99 / 67.74 | `2 / 0.00% / 0` | 保持同吞吐的同时 `P95` 排队压低 28%，`0` 尾丢包 |
-| **无缓冲 Policer 切 Shaper**<br>（`policer_hardcap.csv`，`bulk` 24 s） | **CUBIC** | 35.20 | 0.00 / 13.86 / 15.87 | `186 / 0.27% / 0` | 超 `speed` 丢包即剧烈降窗，有效吞吐下降 |
-| | **BBR** | 44.68 | 0.00 / 18.42 / 20.72 | **`4862 / 5.20% / 0`** | 吞吐高 27%，但靠 `5.20%`（4573 次 Policer）高重传硬顶 |
-| **暂存 Hold vs. 硬清队 Flush**<br>（`hold_vs_flush.csv`，`bulk` 20 s） | **CUBIC** | 38.42 | 57.99 / 73.71 / 137.57 | `602 / 0.95% / 1` | `Flush` 丢 598 包并触发 1 次 `RTO` |
-| | **BBR** | 40.25 | 18.84 / 24.39 / 44.99 | `276 / 0.42% / 0` | `P99` 排队压低 67%，`0` 次 `RTO` |
-| **两跳级联（Policer + 慢路由器）**<br>（`hop1_policer + hop2_router`，`bulk` 20 s） | **CUBIC** | 44.61 | 12.36 / 19.36 / 19.78 | `5 / 0.01% / 0` | 跳 1 `policer = 70`，跳 2 `q95 = 19.36 ms / tail = 5` |
-| | **BBR** | 45.84 | 12.96 / 17.63 / 19.24 | `120 / 0.16% / 0` | 跳 1 `policer = 112`，跳 2 `q95 = 17.63 ms / tail = 120` |
-| **交互请求 `64 KB / 40 ms`（`Policer`）** | **CUBIC** | 13.21 | `P99 = 0.05` | `6 / 0.02% / 0` | `RCT = 28.36 / 33.48 / 69.01 ms`（`Slowdown = 1.18 / 1.69 / 3.20×`） |
-| | **BBR** | 13.09 | `P99 = 0.23` | `46 / 0.17% / 0` | `RCT = 25.00 / 29.99 / 29.99 ms`（`Slowdown = 1.12 / 1.40 / 1.40×`） |
-| **交互请求 `64 KB / 40 ms`（`Hold+Flush`）** | **CUBIC** | 13.09 | `P99 = 4.37` | `78 / 0.36% / 2` | **`rto = 2` 导致 `RCT P95/P99` 飙至 `1118 / 1161 ms`** |
-| | **BBR** | 13.10 | `P99 = 3.39` | `117 / 0.54% / 2` | **`rto = 2` 导致 `RCT P95/P99` 飙至 `1022 / 1123 ms`** |
+| 测试场景与模式                                                                      |   算法    | Goodput (Mbps) | `e2e_qdelay` `P50/P95/P99` (ms) | 重传 (`pkts / % / rto`) | 关键现象与差异结论                                                   |
+| :---------------------------------------------------------------------------------- | :-------: | :------------: | :-----------------------------: | :---------------------: | :------------------------------------------------------------------- |
+| **家宽非对称 + `-1` 丢包**<br>（`home_duplex.csv`，`bulk` 20 s）                    | **CUBIC** |     36.61      |      29.99 / 92.99 / 98.57      |    `64 / 0.11% / 0`     | 塞满队列触发 `62` 次尾丢 + `2` 次 `-1` 物理丢包                      |
+|                                                                                     |  **BBR**  |     36.42      |      19.58 / 66.99 / 67.74      |     `2 / 0.00% / 0`     | 保持同吞吐的同时 `P95` 排队压低 28%，`0` 尾丢包                      |
+| **无缓冲 Policer 切 Shaper**<br>（`policer_hardcap.csv`，`bulk` 24 s）              | **CUBIC** |     35.20      |      0.00 / 13.86 / 15.87       |    `186 / 0.27% / 0`    | 超 `speed` 丢包即剧烈降窗，有效吞吐下降                              |
+|                                                                                     |  **BBR**  |     44.68      |      0.00 / 18.42 / 20.72       | **`4862 / 5.20% / 0`**  | 吞吐高 27%，但靠 `5.20%`（4573 次 Policer）高重传硬顶                |
+| **暂存 Hold vs. 硬清队 Flush**<br>（`hold_vs_flush.csv`，`bulk` 20 s）              | **CUBIC** |     38.42      |     57.99 / 73.71 / 137.57      |    `602 / 0.95% / 1`    | `Flush` 丢 598 包并触发 1 次 `RTO`                                   |
+|                                                                                     |  **BBR**  |     40.25      |      18.84 / 24.39 / 44.99      |    `276 / 0.42% / 0`    | `P99` 排队压低 67%，`0` 次 `RTO`                                     |
+| **两跳级联（Policer + 慢路由器）**<br>（`hop1_policer + hop2_router`，`bulk` 20 s） | **CUBIC** |     44.61      |      12.36 / 19.36 / 19.78      |     `5 / 0.01% / 0`     | 跳 1 `policer = 70`，跳 2 `q95 = 19.36 ms / tail = 5`                |
+|                                                                                     |  **BBR**  |     45.84      |      12.96 / 17.63 / 19.24      |    `120 / 0.16% / 0`    | 跳 1 `policer = 112`，跳 2 `q95 = 17.63 ms / tail = 120`             |
+| **交互请求 `64 KB / 40 ms`（`Policer`）**                                           | **CUBIC** |     13.21      |          `P99 = 0.05`           |     `6 / 0.02% / 0`     | `RCT = 28.36 / 33.48 / 69.01 ms`（`Slowdown = 1.18 / 1.69 / 3.20×`） |
+|                                                                                     |  **BBR**  |     13.09      |          `P99 = 0.23`           |    `46 / 0.17% / 0`     | `RCT = 25.00 / 29.99 / 29.99 ms`（`Slowdown = 1.12 / 1.40 / 1.40×`） |
+| **交互请求 `64 KB / 40 ms`（`Hold+Flush`）**                                        | **CUBIC** |     13.09      |          `P99 = 4.37`           |    `78 / 0.36% / 2`     | **`rto = 2` 导致 `RCT P95/P99` 飙至 `1118 / 1161 ms`**               |
+|                                                                                     |  **BBR**  |     13.10      |          `P99 = 3.39`           |    `117 / 0.54% / 2`    | **`rto = 2` 导致 `RCT P95/P99` 飙至 `1022 / 1123 ms`**               |
 
 在混合流尺寸负载（`--workload=fct`，65% 小流 `16–64 KB` + 25% 中流 `128–512 KB` + 10% 大流 `1–2 MB` + 1 条背景长流，`durationS = 25 s`、`warmupS = 2 s`）下，基于 Oracle 时变理想完成时间分桶统计 **`FCT Slowdown`**：
 
-| 测试场景 | 算法 | Goodput (Mbps) | 重传 (`pct% / rto`) | 总体 `FCT Slowdown` (`mean / P50 / P95`) | **小流 `<100 KB` `Slowdown` (`P50 / P95 / P99`)** | **大流 `>=1 MB` (`P50 / P95`)** |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`home_duplex.csv`** | **CUBIC** | 35.61 | `0.54% / 3` | `6.16 / 4.66 / 12.56×` | **`5.06 / 15.82 / 45.59×`** | `2.14 / 6.74×` |
-| | **BBR** | 35.47 | `3.59% / 4` | `7.56 / 5.07 / 13.68×` | `5.41 / 28.62 / 73.63×` | `2.92 / 6.29×` |
-| **`policer_hardcap.csv`** | **CUBIC** | 26.01 | `1.75% / 16` | **`8.80 / 4.55 / 35.84×`** | **`4.23 / 36.25 / 66.87×`** | `3.11 / 8.05×` |
-| | **BBR** | 42.38 | **`12.17% / 49`** | **`39.30 / 9.28 / 172.57×`** | **`22.04 / 210.73 / 234.36×`**（小流高频 RTO 饿死） | `3.91 / 8.31×` |
-| **`hold_vs_flush.csv`** | **CUBIC** | 39.81 | `0.68% / 6` | `6.32 / 5.38 / 11.44×` | `5.58 / 10.11 / 25.93×` | `2.74 / 8.28×` |
-| | **BBR** | 39.53 | `2.36% / 7` | `6.83 / 4.08 / 21.86×` | `4.13 / 24.41 / 46.79×` | `2.65 / 5.70×` |
-| **两跳级联 (`hop1+hop2`)** | **CUBIC** | 26.75 | `0.98% / 22` | `9.58 / 4.62 / 33.06×` | **`4.05 / 33.16 / 33.54×`** | `4.70 / 5.75×` |
-| | **BBR** | 45.58 | **`13.45% / 39`** | `20.09 / 7.56 / 65.12×` | `7.92 / 73.71 / 157.23×` | `4.92 / 11.74×` |
+| 测试场景                   |   算法    | Goodput (Mbps) | 重传 (`pct% / rto`) | 总体 `FCT Slowdown` (`mean / P50 / P95`) |  **小流 `<100 KB` `Slowdown` (`P50 / P95 / P99`)**  | **大流 `>=1 MB` (`P50 / P95`)** |
+| :------------------------- | :-------: | :------------: | :-----------------: | :--------------------------------------: | :-------------------------------------------------: | :-----------------------------: |
+| **`home_duplex.csv`**      | **CUBIC** |     35.61      |     `0.54% / 3`     |          `6.16 / 4.66 / 12.56×`          |             **`5.06 / 15.82 / 45.59×`**             |         `2.14 / 6.74×`          |
+|                            |  **BBR**  |     35.47      |     `3.59% / 4`     |          `7.56 / 5.07 / 13.68×`          |               `5.41 / 28.62 / 73.63×`               |         `2.92 / 6.29×`          |
+| **`policer_hardcap.csv`**  | **CUBIC** |     26.01      |    `1.75% / 16`     |        **`8.80 / 4.55 / 35.84×`**        |             **`4.23 / 36.25 / 66.87×`**             |         `3.11 / 8.05×`          |
+|                            |  **BBR**  |     42.38      |  **`12.17% / 49`**  |       **`39.30 / 9.28 / 172.57×`**       | **`22.04 / 210.73 / 234.36×`**（小流高频 RTO 饿死） |         `3.91 / 8.31×`          |
+| **`hold_vs_flush.csv`**    | **CUBIC** |     39.81      |     `0.68% / 6`     |          `6.32 / 5.38 / 11.44×`          |               `5.58 / 10.11 / 25.93×`               |         `2.74 / 8.28×`          |
+|                            |  **BBR**  |     39.53      |     `2.36% / 7`     |          `6.83 / 4.08 / 21.86×`          |               `4.13 / 24.41 / 46.79×`               |         `2.65 / 5.70×`          |
+| **两跳级联 (`hop1+hop2`)** | **CUBIC** |     26.75      |    `0.98% / 22`     |          `9.58 / 4.62 / 33.06×`          |             **`4.05 / 33.16 / 33.54×`**             |         `4.70 / 5.75×`          |
+|                            |  **BBR**  |     45.58      |  **`13.45% / 39`**  |         `20.09 / 7.56 / 65.12×`          |              `7.92 / 73.71 / 157.23×`               |         `4.92 / 11.74×`         |
 
 > 上表清楚揭示了 `FCT Slowdown` 的核心价值：若只看长流 `Goodput`，BBR 在 `policer_hardcap` 和两跳级联中分别跑出 `42.38` 与 `45.58 Mbps` 看似完胜 CUBIC；但一旦用 **`FCT Slowdown`** 按流尺寸拆开看，BBR 因 `12%–13%` 超限重传与 `39–49` 次 `RTO` 拖垮了新建小流，导致 `<100 KB` 小流 `P95 Slowdown` 恶化至 **`73.7×`–`210.7×`**。
 
@@ -757,13 +835,13 @@ python3 ns3-overlay/scratch/bench-for-ccas/run_bench.py --dataset path/to/trace.
 
 ## 与现有方案的能力对比
 
-| 维度 | Mahimahi | Mahimahi + LeoCC | **本方案（`*.fd.csv` + `*.hd.csv`）** |
-| :--- | :---: | :---: | :---: |
-| **独立上下行不对称（速率/时延/队列）** | 需手工配对单向文件 | 需手工配对 | **原生 6 列 `dir=U/D/B` 彻底解耦独立建模** |
-| **半双工无线空口耦合（CSMA/CA & 5G TDD）** | 不支持（硬写死全双工槽） | 不支持 | **原生 `*.hd.csv` 驱动 802.11 CSMA/CA 与 TDD 时隙门控，实测 $\eta_{\mathrm{hd}}$ 校验** |
-| **多人共享 Wi-Fi/基站弹性竞争与 PF 调度** | 不支持 | 不支持 | **支持同 AP 背景 STA（`ELASTIC/BURSTY/INELASTIC`、`FIFO/FQ`）与 1 ms TTI 比例公平调度** |
-| **单包级时延波动（同毫秒多批次）** | 不支持（恒定时延） | 不支持（按槽统一时延） | **原生支持（同毫秒多行 + 0.5 ms 量化）** |
-| **精确非拥塞丢包槽位（不污染队列）** | 不支持 | 不支持 | **原生支持（`delay_ms=-1`，仅本 ms 生效且不覆写有效延迟）** |
-| **动态队列、Policer 与清队（Hold vs. Flush）** | 固定队列 | 固定队列 | **原生支持（`queue_capability` / `ap_queue_pkts` 缩放/`0` 清队、Policer 与 `Hold/Flush`）** |
-| **稳态压缩（变化驱动 + 空值延续）** | 逐包平铺 | 逐槽平铺 | **仅记录变化点，稳态链路仅需数行即可完整描述** |
-| **无线 + 有线 $M \times N$ 多跳级联能力** | 单跳黑盒 | 单跳黑盒 | **半双工无线跳与全双工有线跳按后缀自动装配，支持任意多跳自由组合** |
+| 维度                                           |         Mahimahi         |    Mahimahi + LeoCC    |                            **本方案（`*.fd.csv` + `*.hd.csv`）**                            |
+| :--------------------------------------------- | :----------------------: | :--------------------: | :-----------------------------------------------------------------------------------------: |
+| **独立上下行不对称（速率/时延/队列）**         |    需手工配对单向文件    |       需手工配对       |                         **原生 6 列 `dir=U/D/B` 彻底解耦独立建模**                          |
+| **半双工无线空口耦合（CSMA/CA & 5G TDD）**     | 不支持（硬写死全双工槽） |         不支持         |   **原生 `*.hd.csv` 驱动 802.11 CSMA/CA 与 TDD 时隙门控，实测 $\eta_{\mathrm{hd}}$ 校验**   |
+| **多人共享 Wi-Fi/基站弹性竞争与 PF 调度**      |          不支持          |         不支持         |   **支持同 AP 背景 STA（`ELASTIC/BURSTY/INELASTIC`、`FIFO/FQ`）与 1 ms TTI 比例公平调度**   |
+| **单包级时延波动（同毫秒多批次）**             |    不支持（恒定时延）    | 不支持（按槽统一时延） |                          **原生支持（同毫秒多行 + 0.5 ms 量化）**                           |
+| **精确非拥塞丢包槽位（不污染队列）**           |          不支持          |         不支持         |                 **原生支持（`delay_ms=-1`，仅本 ms 生效且不覆写有效延迟）**                 |
+| **动态队列、Policer 与清队（Hold vs. Flush）** |         固定队列         |        固定队列        | **原生支持（`queue_capability` / `ap_queue_pkts` 缩放/`0` 清队、Policer 与 `Hold/Flush`）** |
+| **稳态压缩（变化驱动 + 空值延续）**            |         逐包平铺         |        逐槽平铺        |                       **仅记录变化点，稳态链路仅需数行即可完整描述**                        |
+| **无线 + 有线 $M \times N$ 多跳级联能力**      |         单跳黑盒         |        单跳黑盒        |             **半双工无线跳与全双工有线跳按后缀自动装配，支持任意多跳自由组合**              |

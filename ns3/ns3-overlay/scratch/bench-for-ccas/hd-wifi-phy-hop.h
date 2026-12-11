@@ -64,7 +64,7 @@ class WifiPhyHop : public ns3::Object
         {
             maxBgUsers = std::max(maxBgUsers, r.bgUsers);
         }
-        const uint32_t numBgStas = std::min(maxBgUsers, 4U);
+        const uint32_t numBgStas = std::min(maxBgUsers, 6U);
 
         m_lossModel = ns3::CreateObject<ns3::MatrixPropagationLossModel>();
         ns3::Ptr<ns3::YansWifiChannel> channel = ns3::CreateObject<ns3::YansWifiChannel>();
@@ -172,10 +172,27 @@ class WifiPhyHop : public ns3::Object
         m_staQdisc = staQds.Get(0);
 
         ns3::TrafficControlHelper tchAp;
-        tchAp.SetRootQueueDisc("ns3::FifoQueueDisc",
-                               "MaxSize",
-                               ns3::QueueSizeValue(
-                                   ns3::QueueSize(ns3::QueueSizeUnit::PACKETS, initApQ)));
+        if (initRow.apQdisc == "FQ")
+        {
+            // Flow-isolated Deficit Round Robin (DRR) queue disc matching plan.md `ap_qdisc=FQ`
+            tchAp.SetRootQueueDisc("ns3::FqCoDelQueueDisc",
+                                   "MaxSize",
+                                   ns3::QueueSizeValue(
+                                       ns3::QueueSize(ns3::QueueSizeUnit::PACKETS, initApQ)),
+                                   "UseEcn",
+                                   ns3::BooleanValue(false),
+                                   "Target",
+                                   ns3::StringValue("10ms"),
+                                   "Interval",
+                                   ns3::StringValue("100ms"));
+        }
+        else
+        {
+            tchAp.SetRootQueueDisc("ns3::FifoQueueDisc",
+                                   "MaxSize",
+                                   ns3::QueueSizeValue(
+                                       ns3::QueueSize(ns3::QueueSizeUnit::PACKETS, initApQ)));
+        }
         ns3::QueueDiscContainer apQds = tchAp.Install(apDev);
         m_apQdisc = apQds.Get(0);
 

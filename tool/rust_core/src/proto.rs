@@ -1,4 +1,4 @@
-//! Binary wire protocol, HMAC-SHA256 challenge-response authentication, and UDP probe packet codec.
+//! Binary wire protocol, HMAC-SHA256 challenge-response authentication, and 36-byte UDP probe packet codec.
 //! Zero external crate dependencies so compilation works offline and inside strict sandboxes.
 
 use std::io::{self, Read, Write};
@@ -8,6 +8,8 @@ pub const PKT_SATURATION_DATA: u8 = 0x01;
 pub const PKT_DRAIN_DELAY_PROBE: u8 = 0x02;
 pub const PKT_COMPANION_ACK: u8 = 0x03;
 pub const PKT_HEARTBEAT: u8 = 0x04;
+pub const PKT_PMTU_PROBE: u8 = 0x05;
+pub const PKT_INIT_FLOOR_PROBE: u8 = 0x06;
 pub const PKT_TDD_DL: u8 = 0x11;
 pub const PKT_TDD_UL: u8 = 0x12;
 pub const PKT_LIGHT_TRAIN: u8 = 0x13;
@@ -17,13 +19,43 @@ pub const FLAG_TDD_DL: u8 = 0x01;
 pub const FLAG_TDD_UL: u8 = 0x02;
 pub const FLAG_LIGHT_TRAIN: u8 = 0x04;
 pub const FLAG_TDD_CONCURRENT: u8 = 0x08;
+pub const FLAG_DRAIN_SYNC: u8 = 0x10;
+pub const FLAG_CLOCK_SYNCED: u8 = 0x20;
 
 /// Standard 1500-byte MTU IPv4 UDP payload size (1500 - 20 IPv4 - 8 UDP = 1472 bytes).
 pub const MTU_UDP_PAYLOAD_BYTES: usize = 1472;
+/// Candidate PMTU payload probes tried during Stage 1 (plan.md: 1472 -> 1464 -> 1400 -> 1200 B).
+pub const PMTU_CANDIDATES: &[usize] = &[1472, 1464, 1400, 1200];
 /// Small high-priority delay / companion ACK probe payload size.
 pub const SMALL_PROBE_PAYLOAD_BYTES: usize = 64;
-/// Fixed header size at the start of every UDP measurement packet.
-pub const UDP_HEADER_BYTES: usize = 32;
+/// Fixed 36-byte binary header at the start of every UDP measurement packet (plan.md).
+pub const UDP_HEADER_BYTES: usize = 36;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClockSyncLevel {
+    #[default]
+    None,
+    OffsetOnly,
+    OffsetAndSkew,
+}
+
+impl ClockSyncLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ClockSyncLevel::None => "none",
+            ClockSyncLevel::OffsetOnly => "offset_only",
+            ClockSyncLevel::OffsetAndSkew => "offset_and_skew",
+        }
+    }
+
+    pub fn from_str_token(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "offset_and_skew" => ClockSyncLevel::OffsetAndSkew,
+            "offset_only" => ClockSyncLevel::OffsetOnly,
+            _ => ClockSyncLevel::None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UdpProbeHeader {
@@ -36,6 +68,9 @@ pub struct UdpProbeHeader {
     pub payload_len: u16,
     pub tx_us: u64,
     pub echo_peer_tx_us: u64,
+    /// Microseconds held inside peer between receiving `echo_peer_tx_us` and sending this reply.
+    /// Receiver computes pure network RTT = (rx_us - echo_peer_tx_us) - echo_hold_us.
+    pub echo_hold_us: u32,
 }
 
 impl UdpProbeHeader {
@@ -50,6 +85,7 @@ impl UdpProbeHeader {
         buf[14..16].copy_from_slice(&self.payload_len.to_be_bytes());
         buf[16..24].copy_from_slice(&self.tx_us.to_be_bytes());
         buf[24..32].copy_from_slice(&self.echo_peer_tx_us.to_be_bytes());
+        buf[32..36].copy_from_slice(&self.echo_hold_us.to_be_bytes());
     }
 
     pub fn decode(buf: &[u8]) -> Option<Self> {
@@ -74,6 +110,7 @@ impl UdpProbeHeader {
             echo_peer_tx_us: u64::from_be_bytes([
                 buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31],
             ]),
+            echo_hold_us: u32::from_be_bytes([buf[32], buf[33], buf[34], buf[35]]),
         })
     }
 }
@@ -113,13 +150,16 @@ impl RawPacketRecord {
             cycle_id: u16::from_be_bytes([slice[5], slice[6]]),
             size_bytes: u16::from_be_bytes([slice[7], slice[8]]),
             tx_us: u64::from_be_bytes([
-                slice[9], slice[10], slice[11], slice[12], slice[13], slice[14], slice[15], slice[16],
+                slice[9], slice[10], slice[11], slice[12], slice[13], slice[14], slice[15],
+                slice[16],
             ]),
             rx_us: u64::from_be_bytes([
-                slice[17], slice[18], slice[19], slice[20], slice[21], slice[22], slice[23], slice[24],
+                slice[17], slice[18], slice[19], slice[20], slice[21], slice[22], slice[23],
+                slice[24],
             ]),
             rtt_echo_us: u64::from_be_bytes([
-                slice[25], slice[26], slice[27], slice[28], slice[29], slice[30], slice[31], slice[32],
+                slice[25], slice[26], slice[27], slice[28], slice[29], slice[30], slice[31],
+                slice[32],
             ]),
         })
     }

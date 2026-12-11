@@ -94,6 +94,7 @@ set(source_files
     model/tcp-copa-auto-v2.cc
     model/tcp-copa-auto-v3.cc
     model/tcp-copa-auto-v4.cc
+    model/tcp-copa-auto-v5.cc
     model/tcp-copa-kernel.cc
     model/tcp-mortise-copa.cc
     model/tcp-cubic.cc
@@ -228,6 +229,7 @@ set(header_files
     model/tcp-copa-auto-v2.h
     model/tcp-copa-auto-v3.h
     model/tcp-copa-auto-v4.h
+    model/tcp-copa-auto-v5.h
     model/tcp-copa-kernel.h
     model/tcp-mortise-copa.h
     model/tcp-cubic.h
